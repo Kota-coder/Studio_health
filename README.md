@@ -177,6 +177,13 @@ database enforces the same rules with row level security.
   with totals per method and CSV export. **Payment Methods** (Super Admin) are managed in
   Setup; renaming one renames it on existing records. Every bill and payment records
   who processed it; only the Super Admin can record or change it to someone else.
+- **Discount on the whole bill:** on the Billing form choose a discount as a percentage or an
+  amount, with an optional reason (senior citizen, staff, package). The patient sees one discount
+  on the bill. Behind it, the discount is shared over the lines in proportion to what each costs
+  (to the paisa; the parts always add up exactly), and each line keeps its share
+  (`items[].discountAmount`) and its total after it. So reports and **referral fees**, which work
+  from each line's total, see what was really charged. The printed bill and receipt show the
+  subtotal, the discount (with its % and reason), each line's share, the total and "You saved".
 - **Printing bills:** every bill prints on the hospital's letterhead (Print / Save as PDF) with its
   items, total in words, payment method and who received it. Once paid it prints as a **Payment
   Receipt**; saving a bill as Paid opens the receipt straight away. Print buttons are on the bill,

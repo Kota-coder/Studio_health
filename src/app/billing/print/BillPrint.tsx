@@ -12,7 +12,7 @@ import { useT } from '@/components/language-provider';
 import { bills as billsRepo } from '@/lib/data';
 import { rupeesInWords } from '@/lib/amount-in-words';
 import { formatDate, formatINR, patientDisplayId } from '@/lib/format';
-import { billCategoryLabel, discountPercent } from '@/lib/pricing';
+import { billCategoryLabel } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill } from '@/types/billing';
 
@@ -50,9 +50,16 @@ export default function BillPrint() {
   const title = pharmacy
     ? (paid ? 'Pharmacy Payment Receipt' : cancelled ? 'Pharmacy Receipt (Cancelled)' : 'Pharmacy Receipt')
     : paid ? 'Payment Receipt' : cancelled ? 'Bill (Cancelled)' : 'Bill';
+  // Prices: the list price total, what the lines cost at their prices (subtotal), and the
+  // discount on the whole bill, which each line carries its share of.
   const showPrices = bill.items.some(item => (item.originalUnitPrice ?? 0) > item.unitPrice);
+  const subtotal = bill.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const listTotal = bill.items.reduce((sum, item) => sum + (item.originalUnitPrice ?? item.unitPrice) * item.quantity, 0);
-  const discountGiven = Math.max(0, listTotal - bill.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
+  const priceDiscount = Math.max(0, listTotal - subtotal);
+  const billDiscount = bill.discountAmount ?? 0;
+  const saved = priceDiscount + billDiscount;
+  // The columns before the amount, for the summary rows' labels.
+  const labelSpan = 3 + (showPrices ? 1 : 0) + 1 + (billDiscount > 0 ? 1 : 0);
   const Detail = ({ label, value }: { label: string; value?: string | null }) => (
     <div><dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt><dd className="text-sm font-medium">{value || '—'}</dd></div>
   );
@@ -112,8 +119,8 @@ export default function BillPrint() {
               <TableHead>Description</TableHead>
               <TableHead className="text-right">Qty</TableHead>
               {showPrices && <TableHead className="hidden text-right sm:table-cell print:table-cell">List price</TableHead>}
-              {showPrices && <TableHead className="hidden text-right sm:table-cell print:table-cell">Discount</TableHead>}
               <TableHead className="text-right">{showPrices ? 'Price' : 'Rate'}</TableHead>
+              {billDiscount > 0 && <TableHead className="text-right">Discount</TableHead>}
               <TableHead className="text-right">Amount</TableHead>
             </TableRow>
           </TableHeader>
@@ -127,25 +134,53 @@ export default function BillPrint() {
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{item.quantity}</TableCell>
                 {showPrices && <TableCell className="hidden text-right tabular-nums sm:table-cell print:table-cell">{formatINR(item.originalUnitPrice ?? item.unitPrice)}</TableCell>}
-                {showPrices && (
-                  <TableCell className="hidden text-right tabular-nums sm:table-cell print:table-cell">
-                    {discountPercent(item.originalUnitPrice, item.unitPrice) > 0 ? `${discountPercent(item.originalUnitPrice, item.unitPrice)}%` : '—'}
-                  </TableCell>
-                )}
                 <TableCell className="text-right tabular-nums">{formatINR(item.unitPrice)}</TableCell>
+                {billDiscount > 0 && <TableCell className="text-right tabular-nums">{item.discountAmount ? `−${formatINR(item.discountAmount)}` : '—'}</TableCell>}
                 <TableCell className="text-right tabular-nums">{formatINR(item.total)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
           <TableFooter>
+            {showPrices && (
+              <>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right text-muted-foreground">List price total</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatINR(listTotal)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right text-muted-foreground">Discount on list prices</TableCell>
+                  <TableCell className="text-right tabular-nums">−{formatINR(priceDiscount)}</TableCell>
+                </TableRow>
+              </>
+            )}
+            {billDiscount > 0 && (
+              <>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right text-muted-foreground">Subtotal</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatINR(subtotal)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right text-muted-foreground">
+                    Discount{bill.discountPercent ? ` (${bill.discountPercent}%)` : ''}
+                    {bill.discountReason && <span className="block text-xs">{bill.discountReason}</span>}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">−{formatINR(billDiscount)}</TableCell>
+                </TableRow>
+              </>
+            )}
             <TableRow>
-              <TableCell colSpan={showPrices ? 6 : 4} className="text-right font-semibold">Total</TableCell>
+              <TableCell colSpan={labelSpan} className="text-right font-semibold">Total</TableCell>
               <TableCell className="text-right font-bold tabular-nums">{formatINR(bill.totalAmount)}</TableCell>
             </TableRow>
           </TableFooter>
         </Table>
 
-        {discountGiven > 0 && <p className="text-sm"><span className="text-muted-foreground">Discount given:</span> <span className="font-medium">{formatINR(discountGiven)}</span> <span className="text-muted-foreground">(list total {formatINR(listTotal)})</span></p>}
+        {saved > 0 && (
+          <p className="text-sm">
+            <span className="text-muted-foreground">You saved:</span> <span className="font-medium">{formatINR(saved)}</span>
+            <span className="text-muted-foreground"> ({Math.round((saved / listTotal) * 1000) / 10}% off the list price total of {formatINR(listTotal)})</span>
+          </p>
+        )}
         <p className="text-sm"><span className="text-muted-foreground">{paid ? 'Amount received:' : 'Amount:'}</span> <span className="font-medium">{rupeesInWords(bill.totalAmount)}</span></p>
         {bill.notes && <p className="text-sm"><span className="text-muted-foreground">Notes:</span> {bill.notes}</p>}
 

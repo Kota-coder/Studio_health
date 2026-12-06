@@ -621,6 +621,15 @@ alter table public.medical_test_catalog add constraint medical_test_catalog_serv
 -- Billing codes: every bill gets a short code by kind (PHA pharmacy, LAB lab test, RAD
 -- radiology, TRT treatment and consultation) that can be given to the pharmacist, the payment
 -- collector or the accountant. Numbered separately for each kind; never changes.
+-- A discount on the whole bill, shown to the patient as one amount. The database keeps it as a
+-- share on each line (items[].discountAmount, with the line's total after it), so reports and
+-- referral fees see what was really charged. discount_percent is set when it was entered as a %.
+alter table public.bills add column if not exists discount_amount  numeric(12, 2) not null default 0;
+alter table public.bills add column if not exists discount_percent numeric(6, 3);
+alter table public.bills add column if not exists discount_reason  text;
+alter table public.bills drop constraint if exists bills_discount_check;
+alter table public.bills add constraint bills_discount_check
+  check (discount_amount >= 0 and (discount_percent is null or (discount_percent >= 0 and discount_percent <= 100)));
 alter table public.bills add column if not exists bill_category text;
 alter table public.bills add column if not exists billing_code  text;
 create sequence if not exists public.billing_code_pha_seq;

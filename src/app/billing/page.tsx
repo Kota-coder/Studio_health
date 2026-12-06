@@ -108,10 +108,10 @@ export default function BillingPage() {
     }
     const day = (value?: string) => (value ? formatDate(value, DMY) : '');
     downloadCsv([
-      ['Billing Code', 'Bill ID', 'Patient ID', 'Patient Name', 'Bill Date', 'Bill Type', 'Bill Category', 'Total Amount', 'Payment Method', 'Payment Status', 'Payment Date', 'Processed By', 'Notes', 'Created At'],
+      ['Billing Code', 'Bill ID', 'Patient ID', 'Patient Name', 'Bill Date', 'Bill Type', 'Bill Category', 'Discount', 'Total Amount', 'Payment Method', 'Payment Status', 'Payment Date', 'Processed By', 'Notes', 'Created At'],
       ...filteredBills.map(bill => [
         bill.billingCode || '', bill.id, bill.patientId, bill.patientName, day(bill.billDate), bill.billType || 'N/A', billCategoryLabel(bill.billCategory),
-        bill.totalAmount.toFixed(2), bill.paymentMethod || 'N/A', bill.paymentStatus || 'N/A',
+        (bill.discountAmount ?? 0).toFixed(2), bill.totalAmount.toFixed(2), bill.paymentMethod || 'N/A', bill.paymentStatus || 'N/A',
         bill.paymentStatus === 'Paid' ? day(bill.paymentDate) : '',
         bill.processedByStaffName || '', bill.notes || '', day(bill.createdAt),
       ]),
