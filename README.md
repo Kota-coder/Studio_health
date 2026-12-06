@@ -50,7 +50,7 @@ Vercel Pro about $20) and about **$10/month** for each further hospital. Check c
    |---|---|
    | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase → Project Settings → API |
    | `SUPABASE_SERVICE_ROLE_KEY` | same place; secret, server only |
-   | `GOOGLE_GENAI_API_KEY` | aistudio.google.com/apikey (ID-card scanning); can be shared |
+   | `ANTHROPIC_API_KEY` or `GOOGLE_GENAI_API_KEY` | console.anthropic.com or aistudio.google.com/apikey: AI Assist (reading ID cards, prescriptions and lab reports; case summaries). Set one; give each hospital its own key so one hospital's usage cannot use up another's |
 
    Deploy, then add the hospital's web address under *Settings → Domains*. `vercel.json` already
    runs the app's server code in Mumbai (`bom1`), next to the database.
@@ -115,7 +115,7 @@ a hospital that is a step behind keeps working while a release is in progress.
    schema (or `npm run migrate:hospitals` with a `hospitals.json` that lists only staging), add a
    Super Admin, then load **Setup → Sample Data** so there is something to try.
 2. **Vercel:** add a new project from this repository, named e.g. `seva-staging`, with the staging
-   Supabase keys (and the Gemini key). Leave its **Production Branch** as `main`.
+   Supabase keys (and the AI key). Leave its **Production Branch** as `main`.
 
 *The real hospitals*
 

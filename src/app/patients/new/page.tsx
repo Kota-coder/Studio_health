@@ -1,5 +1,6 @@
 "use client";
 
+import { useFeatures } from '@/hooks/use-features';
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -63,6 +64,7 @@ export default function RegisterPatientPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
+  const aiOn = useFeatures().isOn('aiAssist');
   const t = useT();
   const currentUser = useStaff();
 
@@ -285,9 +287,9 @@ export default function RegisterPatientPage() {
             </SelectContent>
           </Select>
 
-          {idCardImages.length > 0 && form.idCardType
+          {aiOn && (idCardImages.length > 0 && form.idCardType
             ? <IdCardScan images={idCardImages} idCardType={form.idCardType} firstName={form.firstName} onExtracted={applyScan} />
-            : <ExtractButton disabled />}
+            : <ExtractButton disabled />)}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {textField('firstName', 'First Name')}

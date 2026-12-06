@@ -8,6 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { DateField, parseDMY } from '@/components/date-field';
 import { useT } from '@/components/language-provider';
+import { AiScanButton } from '@/components/ai/ai-scan-button';
+import { scanLabReport } from '@/ai/actions';
 import { AttachmentPicker } from '@/components/patient/attachment-picker';
 import { useStaff } from '@/context/AuthContext';
 import { useFeatures } from '@/hooks/use-features';
@@ -50,6 +52,16 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
   const catalogItem = catalog?.find(test => test.id === testTypeId);
   const catalogName = catalogItem?.name ?? request?.testTypeName;
   const parameters = testTypeId ? parametersFor(catalogItem, catalogName) : [];
+  const scanReport = (dataUrl: string) => scanLabReport({
+    dataUrl, testName: catalogName ?? '',
+    parameters: parameters.map(p => ({ id: p.id, label: p.label, type: p.type, unit: p.unit, options: p.options })),
+  });
+  const fillFromReport = (data?: { values: Record<string, string>; summary: string }) => {
+    if (!data) return;
+    setFields(prev => ({ ...prev, ...data.values }));
+    if (data.summary) setResults(prev => prev || data.summary);
+    toast({ title: t('Report read'), description: t('{n} values filled in. Check every one against the report.', { n: Object.keys(data.values).length }) });
+  };
   const setField = (fieldId: string, value: string | number) => setFields(prev => ({ ...prev, [fieldId]: value }));
 
   const save = async () => {
@@ -117,6 +129,10 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
           </SelectContent>
         </Select>
       </div>
+
+      {parameters.length > 0 && isOn('aiAssist') && (
+        <AiScanButton label={t('Scan lab report')} scan={scanReport} onResult={fillFromReport} />
+      )}
 
       {parameters.length > 0 && (
         <div className="grid gap-4 sm:grid-cols-2">

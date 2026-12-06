@@ -31,6 +31,7 @@ export const MODULES: ModuleDefinition[] = [
   { key: 'materials', label: 'Materials', description: 'Consumables and supplies.' },
   { key: 'inventory', label: 'Inventory', description: 'Stock on hand, its value, and what needs refilling.', requiresAny: ['medications', 'materials'] },
   { key: 'vendors', label: 'Vendors', description: 'Suppliers of medicines and materials.' },
+  { key: 'aiAssist', label: 'AI Assist', description: 'Reads ID cards, prescriptions and lab reports from photos; summarises cases; tidies and translates notes. Photos and clinical text are sent to the AI provider the hospital has set up.' },
   { key: 'sampleData', label: 'Sample Data', description: 'Loading demo data for trying the app out.' },
 ];
 
