@@ -77,14 +77,12 @@ $$;
 -- Departments and their responsibilities: which roles carry out each duty, as set on the
 -- Hospital Profile page (hospital_profile.responsibilities), or these defaults. The Super
 -- Admin can always step in. Keep the defaults in step with src/config/responsibilities.ts.
-create or replace function public.responsible(duty text) returns boolean
+-- The roles that carry out a duty: the hospital's setting, or these defaults.
+create or replace function public.roles_for_duty(duty text) returns text[]
 language plpgsql stable security definer set search_path = public as $$
 declare
   roles text[];
 begin
-  if public.has_role(array['Super Admin']) then
-    return true;
-  end if;
   select array(select jsonb_array_elements_text(responsibilities -> duty)) into roles
   from public.hospital_profile where id = 1 and responsibilities ? duty;
   if roles is null then
@@ -98,22 +96,25 @@ begin
       else array[]::text[]
     end;
   end if;
-  return public.has_role(roles);
+  return roles;
 end
+$$;
+
+create or replace function public.responsible(duty text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.has_role(array['Super Admin']) or public.has_role(public.roles_for_duty(duty))
 $$;
 
 -- Page access: which roles may open the pages whose data the database protects (billing,
 -- payments, the financial dashboard and inventory), as set on the Hospital Profile page
 -- (hospital_profile.page_access), or these defaults. Keep the defaults in step with PAGE_ROLES
 -- in src/config/permissions.ts. The Super Admin always may.
-create or replace function public.page_allowed(page text) returns boolean
+-- The roles that may open a page (see page_allowed()).
+create or replace function public.roles_for_page(page text) returns text[]
 language plpgsql stable security definer set search_path = public as $$
 declare
   roles text[];
 begin
-  if public.has_role(array['Super Admin']) then
-    return true;
-  end if;
   select array(select jsonb_array_elements_text(page_access -> page)) into roles
   from public.hospital_profile where id = 1 and page_access ? page;
   if roles is null then
@@ -125,8 +126,13 @@ begin
       else array[]::text[]
     end;
   end if;
-  return public.has_role(roles);
+  return roles;
 end
+$$;
+
+create or replace function public.page_allowed(page text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.has_role(array['Super Admin']) or public.has_role(public.roles_for_page(page))
 $$;
 
 -- Who may read and change bills: the roles allowed on the Billing page, and whoever the
@@ -137,6 +143,36 @@ language sql stable security definer set search_path = public as $$
   select public.page_allowed('billing')
          or public.responsible('performTests') or public.responsible('dispense')
          or public.responsible('collectPayments') or public.responsible('collectPharmacy')
+$$;
+
+-- Notifications. Who to tell, and the one function that writes them. Notifying never stops
+-- the action that caused it, and never tells the person who did it.
+create or replace function public.staff_with_roles(roles text[]) returns bigint[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(id), '{}') from public.staff where active and role = any (roles)
+$$;
+create or replace function public.staff_for_duty(duty text) returns bigint[]
+language sql stable security definer set search_path = public as $$
+  select public.staff_with_roles(public.roles_for_duty(duty))
+$$;
+create or replace function public.super_admins() returns bigint[]
+language sql stable security definer set search_path = public as $$
+  select public.staff_with_roles(array['Super Admin'])
+$$;
+
+create or replace function public.notify(p_recipients bigint[], p_kind text, p_title text, p_body text, p_link text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.notifications (recipient_staff_id, kind, title, body, link)
+  select s.id, p_kind, p_title, p_body, p_link
+  from public.staff s
+  where s.active and s.id = any (coalesce(p_recipients, '{}')) and s.id is distinct from public.current_staff_id();
+  -- Keep it tidy: what was read or ignored three months ago goes.
+  delete from public.notifications
+  where recipient_staff_id = any (coalesce(p_recipients, '{}')) and created_at < now() - interval '90 days';
+exception when others then
+  null;
+end
 $$;
 
 -- With Lab Requests on, test results are recorded by the laboratory; with Pharmacy Orders on,
@@ -630,6 +666,33 @@ alter table public.bills add column if not exists discount_reason  text;
 alter table public.bills drop constraint if exists bills_discount_check;
 alter table public.bills add constraint bills_discount_check
   check (discount_amount >= 0 and (discount_percent is null or (discount_percent >= 0 and discount_percent <= 100)));
+-- A discount above these limits (in rupees, or as a % of the bill) needs the Super Admin's
+-- approval before the bill can be paid (set on the Hospital Profile page).
+alter table public.hospital_profile add column if not exists discount_limit_amount  numeric(12, 2) not null default 10000;
+alter table public.hospital_profile add column if not exists discount_limit_percent numeric(5, 2)  not null default 20;
+alter table public.bills add column if not exists discount_status        text not null default 'None';
+alter table public.bills add column if not exists discount_decided_by    bigint references public.staff (id) on delete set null;
+alter table public.bills add column if not exists discount_decided_at    timestamptz;
+alter table public.bills add column if not exists discount_decision_note text;
+alter table public.bills drop constraint if exists bills_discount_status_check;
+alter table public.bills add constraint bills_discount_status_check
+  check (discount_status in ('None', 'Pending', 'Approved', 'Rejected'));
+create index if not exists bills_discount_pending_idx on public.bills (created_at) where discount_status = 'Pending';
+
+-- Notifications: one row per person to tell, written only by the database's triggers (below)
+-- when something happens that concerns them. People read and clear their own.
+create table if not exists public.notifications (
+  id                  bigint generated always as identity primary key,
+  recipient_staff_id  bigint not null references public.staff (id) on delete cascade,
+  kind                text not null,
+  title               text not null,
+  body                text,
+  link                text,   -- the page in the app that it is about
+  created_at          timestamptz not null default now(),
+  read_at             timestamptz
+);
+create index if not exists notifications_recipient_idx on public.notifications (recipient_staff_id, created_at desc);
+create index if not exists notifications_unread_idx on public.notifications (recipient_staff_id) where read_at is null;
 alter table public.bills add column if not exists bill_category text;
 alter table public.bills add column if not exists billing_code  text;
 create sequence if not exists public.billing_code_pha_seq;
@@ -1213,6 +1276,10 @@ language plpgsql security definer set search_path = public as $$
 declare
   pharmacy boolean := new.bill_type = 'Pharmacy' and public.pharmacy_orders_on();
 begin
+  -- A discount over the limits has to be approved by the Super Admin before the bill is paid.
+  if new.discount_status = 'Pending' and new.payment_status in ('Paid', 'Partially Paid') then
+    raise exception 'This bill''s discount is waiting for the Super Admin''s approval. It can be paid once it is approved.';
+  end if;
   if auth.role() is distinct from 'service_role'
      and ((tg_op = 'INSERT' and new.payment_status <> 'Unpaid')
           or (tg_op = 'UPDATE' and (new.payment_status is distinct from old.payment_status
@@ -1228,6 +1295,273 @@ $$;
 drop trigger if exists bills_guard_payment on public.bills;
 create trigger bills_guard_payment before insert or update on public.bills
   for each row execute function public.guard_bill_payment();
+
+-- Discount approval. A discount over the limits (an amount, or a % of the bill) is Pending until
+-- the Super Admin approves it; the Super Admin's own discounts are approved at once. The status
+-- and decision can only be changed here and by decide_discount(), never directly. If a bill's
+-- discount grows after it was approved, it needs approving again.
+create or replace function public.apply_discount_rules() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  limit_amount numeric;
+  limit_percent numeric;
+  gross numeric;
+  over boolean;
+  super boolean := auth.role() = 'service_role' or public.has_role(array['Super Admin']);
+begin
+  if current_setting('seva.deciding', true) = 'on' then
+    return new;  -- decide_discount() is setting the outcome
+  end if;
+  select discount_limit_amount, discount_limit_percent into limit_amount, limit_percent
+  from public.hospital_profile where id = 1;
+  limit_amount := coalesce(limit_amount, 10000);
+  limit_percent := coalesce(limit_percent, 20);
+  new.discount_amount := coalesce(new.discount_amount, 0);
+  gross := coalesce(new.total_amount, 0) + new.discount_amount;
+  over := new.discount_amount > 0
+          and (new.discount_amount > limit_amount or (gross > 0 and new.discount_amount * 100 > limit_percent * gross));
+
+  if tg_op = 'UPDATE' then  -- the decision fields are not for clients to change
+    new.discount_decided_by := old.discount_decided_by;
+    new.discount_decided_at := old.discount_decided_at;
+    new.discount_decision_note := old.discount_decision_note;
+  end if;
+
+  if not over then
+    new.discount_status := 'None';
+  elsif super then
+    new.discount_status := 'Approved';
+    if tg_op = 'INSERT' or old.discount_status is distinct from 'Approved' or new.discount_amount is distinct from old.discount_amount then
+      new.discount_decided_by := public.current_staff_id();
+      new.discount_decided_at := now();
+      new.discount_decision_note := null;
+    end if;
+  elsif tg_op = 'UPDATE' and old.discount_status = 'Approved' and new.discount_amount <= old.discount_amount then
+    new.discount_status := 'Approved';  -- already approved, and not increased
+  else
+    new.discount_status := 'Pending';
+    new.discount_decided_by := null;
+    new.discount_decided_at := null;
+    new.discount_decision_note := null;
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists bills_discount_rules on public.bills;
+create trigger bills_discount_rules before insert or update on public.bills
+  for each row execute function public.apply_discount_rules();
+
+-- The Super Admin approves a discount, or rejects it: the bill then goes back to its full price
+-- (each line without its share of the discount).
+create or replace function public.decide_discount(bill text, approve boolean, note text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  b public.bills;
+begin
+  if not public.has_role(array['Super Admin']) then
+    raise exception 'Only the Super Admin can approve or reject a discount.';
+  end if;
+  select * into b from public.bills where id = bill for update;
+  if not found then
+    raise exception 'Bill not found.';
+  end if;
+  if b.discount_status <> 'Pending' then
+    raise exception 'This discount is not waiting for approval.';
+  end if;
+  perform set_config('seva.deciding', 'on', true);
+  if approve then
+    update public.bills
+       set discount_status = 'Approved', discount_decided_by = public.current_staff_id(), discount_decided_at = now(),
+           discount_decision_note = nullif(trim(coalesce(note, '')), '')
+     where id = bill;
+  else
+    update public.bills
+       set items = (select coalesce(jsonb_agg((item - 'discountAmount')
+                      || jsonb_build_object('total', round(coalesce((item ->> 'quantity')::numeric, 0) * coalesce((item ->> 'unitPrice')::numeric, 0), 2))
+                    order by position), '[]'::jsonb)
+                    from jsonb_array_elements(b.items) with ordinality as lines(item, position)),
+           total_amount = b.total_amount + b.discount_amount,
+           discount_amount = 0, discount_percent = null,
+           discount_status = 'Rejected', discount_decided_by = public.current_staff_id(), discount_decided_at = now(),
+           discount_decision_note = nullif(trim(coalesce(note, '')), '')
+     where id = bill;
+  end if;
+  insert into public.audit_log (entity_type, entity_id, action_type, change_details)
+  values ('bill', bill, case when approve then 'Discount Approved' else 'Discount Rejected' end,
+          'Discount of ₹' || b.discount_amount || ' ' || case when approve then 'approved' else 'rejected' end
+          || coalesce(': ' || nullif(trim(coalesce(note, '')), ''), '') || '.');
+end
+$$;
+
+-- Notifications for bills: a new bill (to whoever takes the payment), a discount that needs
+-- approval (to the Super Admins) and its outcome (to whoever made the bill). Bills dated more
+-- than a day back (sample data, imports) do not notify.
+create or replace function public.notify_bill_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  code text := coalesce(new.billing_code, new.id);
+  link text := '/billing/form?billId=' || new.id;
+begin
+  if tg_op = 'INSERT' and new.created_at > now() - interval '1 day' then
+    perform public.notify(
+      case when new.bill_category = 'Pharmacy' and public.pharmacy_orders_on()
+           then public.staff_for_duty('collectPharmacy') else public.staff_for_duty('collectPayments') end,
+      'bill', 'New bill ' || code,
+      new.patient_name || ' · ₹' || trim(to_char(new.total_amount, 'FM999999990.00')) || ' · ' || coalesce(nullif(new.payment_status, ''), 'Unpaid'),
+      link);
+  end if;
+  if new.discount_status = 'Pending' and (tg_op = 'INSERT' or old.discount_status is distinct from 'Pending'
+                                          or old.discount_amount is distinct from new.discount_amount) then
+    perform public.notify(public.super_admins(), 'discount_approval', 'Discount needs your approval · ' || code,
+      new.patient_name || ' · discount ₹' || trim(to_char(new.discount_amount, 'FM999999990.00'))
+        || case when new.discount_percent is not null then ' (' || new.discount_percent || '%)' else '' end
+        || ' on ₹' || trim(to_char(new.total_amount + new.discount_amount, 'FM999999990.00')),
+      '/approvals');
+  end if;
+  if tg_op = 'UPDATE' and old.discount_status = 'Pending' and new.discount_status in ('Approved', 'Rejected') then
+    perform public.notify(array[new.processed_by_staff_id], 'discount_decision',
+      'Discount ' || lower(new.discount_status) || ' · ' || code,
+      new.patient_name || coalesce(' · ' || new.discount_decision_note, '')
+        || case when new.discount_status = 'Approved' then ' · the bill can now be paid' else ' · the bill is back at its full price' end,
+      link);
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+drop trigger if exists bills_notify on public.bills;
+create trigger bills_notify after insert or update on public.bills
+  for each row execute function public.notify_bill_events();
+
+-- A payment made by the hospital (to the accounts team and the Super Admin, and to the staff
+-- member paid, for a salary or a doctor's fee).
+create or replace function public.notify_payment_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  amount text := trim(to_char(coalesce(new.amount, 0), 'FM999999990.00'));
+  payee bigint;
+begin
+  if new.created_at < now() - interval '1 day' then
+    return null;
+  end if;
+  perform public.notify(
+    public.staff_with_roles(array(select r from unnest(public.roles_for_page('payments')) r where r in ('Admin', 'Accounts')) || array['Super Admin']),
+    'payment', 'New payment ' || new.id,
+    coalesce(nullif(new.payment_type, ''), 'Payment') || ' · ₹' || amount || coalesce(' · ' || nullif(new.payee_name, ''), ''),
+    '/payments/form?paymentId=' || new.id);
+  if new.payee_type = 'StaffMember' and new.payee_id ~ '^[0-9]+$' then
+    payee := new.payee_id::bigint;
+    perform public.notify(array[payee], 'payment',
+      case when new.payment_type = 'Salary' then 'Your salary payment' when new.payment_type = 'Doctor Fee' then 'Your doctor fee payment' else 'A payment for you' end,
+      '₹' || amount || ' · ' || coalesce(nullif(new.payment_method, ''), 'recorded') || ' · ' || new.id, null);
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+drop trigger if exists payments_notify on public.payments;
+create trigger payments_notify after insert on public.payments
+  for each row execute function public.notify_payment_events();
+
+-- The day a patient was admitted, from how it is stored (an ISO date and time, or dd/MM/yyyy).
+create or replace function public.admission_day(value text) returns date
+language sql immutable as $$
+  select case when value ~ '^\d{4}-\d{2}-\d{2}' then left(value, 10)::date else public.parse_dmy(value) end
+$$;
+
+-- A patient admitted (to the care team and the department), and staff newly assigned to a
+-- patient. Admissions dated more than two days back (sample data) do not notify.
+create or replace function public.notify_patient_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  name text := new.first_name || ' ' || new.last_name;
+  link text := '/patients/' || lpad(new.id::text, 3, '0');
+  team bigint[] := array_remove(array[new.attending_doctor_id, new.attending_nurse_id], null) || coalesce(new.assigned_staff_ids, '{}');
+  admitted boolean;
+  fresh bigint[];
+  day date;
+begin
+  day := public.admission_day(new.admission_date);
+  admitted := new.admission_date is not null and (day is null or day >= current_date - 2)
+              and (tg_op = 'INSERT' or old.admission_date is null);
+  if admitted then
+    team := team || coalesce((select array_agg(staff_id) from public.department_staff where department_id = new.department_id), '{}');
+    perform public.notify(team, 'admission', 'Patient admitted: ' || name,
+      coalesce(nullif(new.reason_for_visit, ''), 'New admission') || ' · ' || coalesce(new.condition, 'Unassigned'), link);
+  end if;
+  if tg_op = 'UPDATE' then
+    fresh := array(select unnest(coalesce(new.assigned_staff_ids, '{}')) except select unnest(coalesce(old.assigned_staff_ids, '{}')));
+    if new.attending_doctor_id is distinct from old.attending_doctor_id and new.attending_doctor_id is not null then
+      fresh := fresh || new.attending_doctor_id;
+    end if;
+    if new.attending_nurse_id is distinct from old.attending_nurse_id and new.attending_nurse_id is not null then
+      fresh := fresh || new.attending_nurse_id;
+    end if;
+    if admitted then
+      fresh := array(select unnest(fresh) except select unnest(team));  -- already told above
+    end if;
+    if cardinality(fresh) > 0 then
+      perform public.notify(fresh, 'assignment', 'You were assigned to ' || name,
+        coalesce(nullif(new.reason_for_visit, ''), 'Patient') || ' · ' || coalesce(new.condition, 'Unassigned'), link);
+    end if;
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+drop trigger if exists patients_notify on public.patients;
+create trigger patients_notify after insert or update on public.patients
+  for each row execute function public.notify_patient_events();
+
+-- A new lab request (to the technician it was sent to, or to every lab technician) and its
+-- result (to whoever asked).
+create or replace function public.notify_lab_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  name text := (select first_name || ' ' || last_name from public.patients where id = new.patient_id);
+  link text := '/patients/' || lpad(new.patient_id::text, 3, '0');
+begin
+  if tg_op = 'INSERT' then
+    perform public.notify(
+      case when new.assigned_to_staff_id is not null then array[new.assigned_to_staff_id] else public.staff_for_duty('performTests') end,
+      'lab_request', 'New lab request: ' || new.test_type_name || case when new.priority = 'Urgent' then ' (urgent)' else '' end,
+      name || coalesce(' · ' || nullif(new.notes, ''), ''), '/lab');
+  elsif old.status is distinct from 'Done' and new.status = 'Done' then
+    perform public.notify(array[new.requested_by_staff_id], 'result_ready', 'Result ready: ' || new.test_type_name, name, link || '?tab=tests');
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+drop trigger if exists test_requests_notify on public.test_requests;
+create trigger test_requests_notify after insert or update on public.test_requests
+  for each row execute function public.notify_lab_events();
+
+-- A new pharmacy order (to the pharmacists) and its dispensing (to whoever sent it).
+create or replace function public.notify_pharmacy_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  name text := (select first_name || ' ' || last_name from public.patients where id = new.patient_id);
+  medicines text := (select string_agg(item ->> 'medicationName', ', ') from jsonb_array_elements(new.items) item);
+  link text := '/patients/' || lpad(new.patient_id::text, 3, '0');
+begin
+  if tg_op = 'INSERT' then
+    perform public.notify(public.staff_for_duty('dispense'), 'pharmacy_order', 'New pharmacy order', name || ' · ' || coalesce(medicines, ''), '/pharmacy-orders');
+  elsif old.status is distinct from 'Dispensed' and new.status = 'Dispensed' then
+    perform public.notify(array[new.requested_by_staff_id], 'dispensed', 'Medicines dispensed', name || ' · ' || coalesce(medicines, ''), link || '?tab=medicines');
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+drop trigger if exists pharmacy_orders_notify on public.pharmacy_orders;
+create trigger pharmacy_orders_notify after insert or update on public.pharmacy_orders
+  for each row execute function public.notify_pharmacy_events();
 
 -- -----------------------------------------------------------------------------
 -- Functions the app calls
@@ -1460,6 +1794,12 @@ begin
                   order by shift_date, start_time
                   limit 1)));
 
+  -- Discounts waiting for the Super Admin's approval.
+  if public.has_role(array['Super Admin']) then
+    result := result || jsonb_build_object('approvals', jsonb_build_object(
+      'pending', (select count(*) from public.bills where discount_status = 'Pending')));
+  end if;
+
   -- Billing (every role that opens Billing).
   if public.can_see_bills() then
     result := result || (select jsonb_build_object('billing', jsonb_build_object(
@@ -1609,6 +1949,8 @@ revoke all on function public.update_my_profile(text, text) from public;
 grant execute on function public.update_my_profile(text, text) to authenticated;
 revoke all on function public.module_on(text) from public;
 grant execute on function public.module_on(text) to authenticated;
+revoke all on function public.decide_discount(text, boolean, text) from public;
+grant execute on function public.decide_discount(text, boolean, text) to authenticated;
 revoke all on function public.page_allowed(text) from public;
 grant execute on function public.page_allowed(text) to authenticated;
 revoke all on function public.can_see_bills() from public;
@@ -1631,7 +1973,7 @@ begin
     'staff', 'referring_doctors', 'medical_test_catalog', 'medications', 'materials', 'vendors',
     'treatment_templates', 'payment_methods', 'hospital_profile', 'departments', 'department_staff',
     'patients', 'care_notes', 'patient_tests', 'bills', 'payments', 'staff_shifts', 'staff_attendance', 'audit_log',
-    'payment_transactions', 'stock_movements', 'hospital_links', 'test_requests', 'pharmacy_orders'
+    'payment_transactions', 'stock_movements', 'hospital_links', 'test_requests', 'pharmacy_orders', 'notifications'
   ] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
@@ -1667,6 +2009,20 @@ begin
   end loop;
 end
 $$;
+
+-- Notifications: people read, mark read and clear their own; only the database writes them.
+drop policy if exists notifications_select on public.notifications;
+drop policy if exists notifications_update on public.notifications;
+drop policy if exists notifications_delete on public.notifications;
+create policy notifications_select on public.notifications for select to authenticated
+  using (recipient_staff_id = (select public.current_staff_id()));
+create policy notifications_update on public.notifications for update to authenticated
+  using (recipient_staff_id = (select public.current_staff_id())) with check (recipient_staff_id = (select public.current_staff_id()));
+create policy notifications_delete on public.notifications for delete to authenticated
+  using (recipient_staff_id = (select public.current_staff_id()));
+revoke all on public.notifications from anon, authenticated;
+grant select, delete on public.notifications to authenticated;
+grant update (read_at) on public.notifications to authenticated;
 
 -- Test results: with Lab Requests on, only the lab records them (can_process_lab()).
 drop policy if exists patient_tests_insert on public.patient_tests;

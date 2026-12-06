@@ -27,7 +27,8 @@ export function BrandingProvider({ initialProfile, children }: { initialProfile:
           .some(key => (latest[key] ?? null) !== (initialProfile[key] ?? null))
           || (latest.disabledModules ?? []).join() !== (initialProfile.disabledModules ?? []).join()
           || JSON.stringify(latest.responsibilities ?? {}) !== JSON.stringify(initialProfile.responsibilities ?? {})
-          || JSON.stringify(latest.pageAccess ?? {}) !== JSON.stringify(initialProfile.pageAccess ?? {});
+          || JSON.stringify(latest.pageAccess ?? {}) !== JSON.stringify(initialProfile.pageAccess ?? {})
+          || latest.discountLimitAmount !== initialProfile.discountLimitAmount || latest.discountLimitPercent !== initialProfile.discountLimitPercent;
         if (changed) setProfile(prev => ({ ...prev, ...latest }));
       })
       .catch(() => undefined); // keep what the page was built with

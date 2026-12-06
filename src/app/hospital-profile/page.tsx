@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Hospital, ImageUp, LayoutList, Palette, Save } from 'lucide-react';
+import { Check, Hospital, ImageUp, LayoutList, Palette, Save, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -17,7 +17,7 @@ import { hospitalProfile as profileRepo } from '@/lib/data';
 import { invalidate } from '@/lib/data/cache';
 import { useBranding } from '@/components/branding-provider';
 import {
-  BRAND_COLORS, brandingUrls, contrastWithWhite, initialsFor, monogramSvg,
+  BRAND_COLORS, DEFAULT_DISCOUNT_LIMITS, brandingUrls, contrastWithWhite, initialsFor, monogramSvg,
   type HospitalProfile, type MonogramEmblem, type MonogramShape,
 } from '@/lib/branding';
 import { brandingFiles, readFileAsDataUrl, svgToDataUrl } from '@/lib/logo-render';
@@ -57,6 +57,8 @@ export default function HospitalProfilePage() {
   const [disabledModules, setDisabledModules] = useState<string[]>(current.disabledModules ?? []);
   const [responsibilities, setResponsibilities] = useState<Responsibilities>(current.responsibilities ?? {});
   const [pageAccess, setPageAccess] = useState<PageAccess>(current.pageAccess ?? {});
+  const [limitAmount, setLimitAmount] = useState(String(current.discountLimitAmount ?? DEFAULT_DISCOUNT_LIMITS.amount));
+  const [limitPercent, setLimitPercent] = useState(String(current.discountLimitPercent ?? DEFAULT_DISCOUNT_LIMITS.percent));
   const [isSaving, setIsSaving] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -68,6 +70,8 @@ export default function HospitalProfilePage() {
       setDisabledModules(p.disabledModules ?? []);
       setResponsibilities(p.responsibilities ?? {});
       setPageAccess(p.pageAccess ?? {});
+      setLimitAmount(String(p.discountLimitAmount ?? DEFAULT_DISCOUNT_LIMITS.amount));
+      setLimitPercent(String(p.discountLimitPercent ?? DEFAULT_DISCOUNT_LIMITS.percent));
       if (!initialsEdited && p.configuredAt) setInitials(initialsFor(p.name));
     }).catch(error => console.error('Could not load the hospital profile', error));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once
@@ -96,6 +100,11 @@ export default function HospitalProfilePage() {
     if (!details.name.trim()) { toast({ title: 'Name required', description: "Enter the hospital's name.", variant: 'destructive' }); return; }
     if (!HEX.test(details.brandColor)) { toast({ title: 'Check the colour', description: 'Use a colour like #2563eb.', variant: 'destructive' }); return; }
     if (logoChoice === 'upload' && !upload) { toast({ title: 'No logo chosen', description: 'Choose an image to upload, or design a logo.', variant: 'destructive' }); return; }
+    const amount = Number(limitAmount), percent = Number(limitPercent);
+    if (!(amount >= 0) || limitAmount.trim() === '' || !(percent >= 0 && percent <= 100) || limitPercent.trim() === '') {
+      toast({ title: 'Check the discount limits', description: 'The amount must be 0 or more, and the percentage between 0 and 100.', variant: 'destructive' });
+      return;
+    }
     setIsSaving(true);
     try {
       const changes: Partial<HospitalProfile> = {
@@ -111,6 +120,8 @@ export default function HospitalProfilePage() {
         disabledModules: MODULES.map(m => m.key).filter(key => disabledModules.includes(key)),
         responsibilities,
         pageAccess,
+        discountLimitAmount: amount,
+        discountLimitPercent: percent,
       };
       if (logoChoice !== 'keep') {
         const src = logoChoice === 'upload' ? upload! : svgToDataUrl(designed);
@@ -268,6 +279,25 @@ export default function HospitalProfilePage() {
                   );
                 })}
               </ul>
+            </CardContent>
+          </Card>
+
+          <Card id="discounts" className="scroll-mt-20">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-lg"><ShieldCheck className="h-5 w-5 text-primary" /> {t('Discount approval')}</CardTitle>
+              <CardDescription>
+                {t('A discount on a bill above either limit needs the Super Admin\'s approval, and the Super Admin is notified. The bill cannot be paid until it is approved. The Super Admin\'s own discounts are approved when saved.')}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <Label htmlFor="limitAmount">{t('Amount limit (₹)')}</Label>
+                <Input id="limitAmount" type="number" inputMode="decimal" min="0" step="1" value={limitAmount} onChange={e => setLimitAmount(e.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="limitPercent">{t('Percentage limit (% of the bill)')}</Label>
+                <Input id="limitPercent" type="number" inputMode="decimal" min="0" max="100" step="0.5" value={limitPercent} onChange={e => setLimitPercent(e.target.value)} />
+              </div>
             </CardContent>
           </Card>
 

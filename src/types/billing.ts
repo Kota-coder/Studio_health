@@ -20,6 +20,7 @@ export type PaymentMethod = string;
 export type PaymentStatus = "Paid" | "Unpaid" | "Partially Paid" | "Cancelled"; // Changed "Pending" to "Cancelled"
 export type BillType = "Pharmacy" | "Treatment" | "";
 // The kind of bill, which decides its billing code: PHA, LAB, RAD or TRT.
+export type DiscountStatus = "None" | "Pending" | "Approved" | "Rejected";
 export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment";
 
 export interface Bill {
@@ -37,6 +38,11 @@ export interface Bill {
   discountAmount?: number;
   discountPercent?: number | null;
   discountReason?: string | null;
+  // A discount over the limits waits for the Super Admin's approval before the bill is paid.
+  discountStatus?: DiscountStatus;
+  discountDecidedBy?: number | null;
+  discountDecidedAt?: string | null;
+  discountDecisionNote?: string | null;
   paymentMethod: PaymentMethod | "";
   paymentStatus: PaymentStatus | "";
   notes?: string;

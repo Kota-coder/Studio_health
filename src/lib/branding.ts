@@ -16,8 +16,14 @@ export interface HospitalProfile {
   disabledModules?: string[]; // menu sections switched off (src/config/modules.ts)
   responsibilities?: Responsibilities; // which roles do each department's duties (src/config/responsibilities.ts)
   pageAccess?: PageAccess; // which roles may open each page, where changed (src/config/permissions.ts)
+  // A discount above this amount (₹) or this % of the bill needs the Super Admin's approval.
+  discountLimitAmount?: number;
+  discountLimitPercent?: number;
   configuredAt?: string | null;
 }
+
+// Discounts above ₹10,000 or 20% of the bill need the Super Admin's approval, until the hospital sets its own.
+export const DEFAULT_DISCOUNT_LIMITS = { amount: 10000, percent: 20 };
 
 export const DEFAULT_PROFILE: HospitalProfile = { name: 'Seva', brandColor: '#2563eb' };
 

@@ -2,7 +2,7 @@
 // database also enforces) and which switchable feature it belongs to (src/config/modules.ts).
 // The menu, the page guard (components/page-guard.tsx) and the page titles all come from here.
 import {
-  AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList,
+  AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList, ShieldCheck,
   HeartHandshake, Hospital, LayoutDashboard, Package, Pill, Receipt, Truck, Users, Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -30,6 +30,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/referring-doctors', label: 'Referring Doctors', icon: HeartHandshake, section: 'Patients', page: 'referringDoctors', module: 'referringDoctors' },
 
   { href: '/billing', label: 'Billing', icon: CreditCard, section: 'Money', page: 'billing', module: 'billing', duties: ['collectPayments', 'collectPharmacy'] },
+  { href: '/approvals', label: 'Approvals', icon: ShieldCheck, section: 'Money', page: 'approvals', module: 'billing' },
   { href: '/payments', label: 'Payments', icon: Receipt, section: 'Money', page: 'payments', module: 'payments' },
   { href: '/financial-dashboard', label: 'Financial Dashboard', icon: AreaChart, section: 'Money', page: 'financialDashboard', module: 'financialDashboard' },
 

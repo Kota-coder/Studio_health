@@ -43,3 +43,10 @@ export function applyDiscount<T extends { quantity: number; unitPrice: number }>
   const shares = allocateDiscount(amounts, discount);
   return items.map((item, i) => ({ ...item, discountAmount: shares[i], total: round2(amounts[i] - shares[i]) }));
 }
+
+// Whether a discount needs the Super Admin's approval: more than the amount limit, or more
+// than the percentage limit of the bill (the subtotal, before the discount). The database
+// applies the same rule (apply_discount_rules()).
+export function needsApproval(discount: number, subtotal: number, limits: { amount: number; percent: number }): boolean {
+  return discount > 0 && (discount > limits.amount || (subtotal > 0 && (discount * 100) / subtotal > limits.percent));
+}

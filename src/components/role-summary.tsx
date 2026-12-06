@@ -2,7 +2,7 @@
 
 import Link from '@/components/app-link';
 import { format, parseISO } from 'date-fns';
-import { AlertTriangle, Boxes, CalendarClock, ClipboardList, HandCoins, IndianRupee, Microscope, Receipt, Stethoscope, Users } from 'lucide-react';
+import { AlertTriangle, Boxes, CalendarClock, ClipboardList, HandCoins, IndianRupee, Microscope, Receipt, ShieldCheck, Stethoscope, Users } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { useT } from '@/components/language-provider';
 import { useFeatures } from '@/hooks/use-features';
@@ -74,6 +74,12 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
     tiles[technician ? 'unshift' : 'push'](<Tile key="lab" icon={Microscope} title={t('Lab requests')} href="/lab" tone={l.urgent ? 'warn' : undefined}
       value={technician ? t('{n} assigned to me', { n: l.mine }) : t('{n} waiting', { n: l.waiting })}
       detail={[technician && t('{n} waiting in queue', { n: l.waiting }), l.urgent && t('{n} urgent', { n: l.urgent })].filter(Boolean).join(' · ') || undefined} />);
+  }
+  if (summary.approvals && isOn('billing')) {
+    const waiting = summary.approvals.pending;
+    // The Super Admin's own first job: discounts waiting for a decision.
+    tiles.unshift(<Tile key="approvals" icon={ShieldCheck} title={t('Discounts to approve')} href="/approvals" tone={waiting ? 'warn' : undefined}
+      value={waiting ? t('{n} waiting', { n: waiting }) : t('None waiting')} />);
   }
   if (summary.pharmacy && isOn('pharmacyOrders')) {
     const p = summary.pharmacy;

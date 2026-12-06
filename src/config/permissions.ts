@@ -16,6 +16,8 @@ export const PAGE_ROLES = {
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible
   // for taking payments can open it too (src/config/responsibilities.ts).
   billing: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Pharmacist"],
+  // Discounts over the limits wait here for the Super Admin.
+  approvals: ["Super Admin"],
   payments: ["Super Admin", "Admin", "Doctor", "Accounts"],
   financialDashboard: ["Super Admin", "Admin", "Doctor", "Accounts"],
   patientCare: ["Super Admin", "Admin", "Doctor", "Nurse"],

@@ -14,6 +14,7 @@ import type { CareNote, PatientCondition, PatientAdmissionCondition, TestEntry, 
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 import type { DrugSchedule } from '@/types/medication';
 import { categoryForService, sellingPriceOf } from '@/lib/pricing';
+import { applyDiscount, discountFor } from '@/lib/discount';
 import type { Payment } from '@/types/payment';
 import type { ShiftType, StaffShift } from '@/types/duty';
 import { SEED_PATIENTS } from './patients';
@@ -420,6 +421,12 @@ export async function loadSampleDataIntoDatabase(
         ? random.pick<PaymentStatus>(['Unpaid', 'Paid', 'Partially Paid'])
         : random.pick<PaymentStatus>(['Paid', 'Paid', 'Paid', 'Partially Paid']);
       const processor = billingDesk.length ? random.pick(billingDesk) : currentStaff;
+      // About one treatment bill in five has a small discount on the whole bill (5% or 10%, well
+      // inside the limit that needs approval), shared over its lines.
+      const discountPercent = !pharmacy && random.next() < 0.2 ? random.pick([5, 10]) : 0;
+      const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+      const discount = discountFor(subtotal, 'percent', discountPercent);
+      const billItems = discount > 0 ? applyDiscount(items, discount) : items;
       billPlans.push({
         processedByStaffId: processor.id,
         patientId: created.id,
@@ -427,8 +434,9 @@ export async function loadSampleDataIntoDatabase(
         billDate: dmy(when),
         billType: pharmacy ? 'Pharmacy' : 'Treatment',
         billCategory: pharmacy ? 'Pharmacy' : labOnly ? categoryForService(labOnly.serviceType) : 'Treatment',
-        items,
-        totalAmount: items.reduce((sum, item) => sum + item.total, 0),
+        items: billItems,
+        totalAmount: billItems.reduce((sum, item) => sum + item.total, 0),
+        ...(discount > 0 ? { discountAmount: discount, discountPercent, discountReason: 'Sample discount' } : {}),
         paymentMethod: status === 'Unpaid' ? '' : random.pick(PAYMENT_METHODS),
         paymentStatus: status,
         paymentDate: status === 'Paid' ? dmy(when) : undefined,
