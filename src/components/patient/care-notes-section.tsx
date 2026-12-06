@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from '@/components/app-link';
-import { ClipboardList, IndianRupee, PackageCheck, Pill, PlusCircle, Send, ShoppingCart } from 'lucide-react';
+import { ClipboardList, IndianRupee, PackageCheck, Pill, PlusCircle, Printer, Send, ShoppingCart } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -21,6 +21,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useWorkflow } from '@/hooks/use-workflow';
 import { bills as billsRepo, pharmacyOrders } from '@/lib/data';
 import { formatDate, formatINR, toDMY } from '@/lib/format';
+import { sellingPriceOf } from '@/lib/pricing';
 import type { TreatmentTemplate } from '@/config/treatmentTemplates';
 import type { BillItem } from '@/types/billing';
 import type { CareNote, Patient } from '@/types/patient';
@@ -92,15 +93,17 @@ export function CareNotesSection({ patient, orders, onOrdersChanged, openForm: o
       const priceList = await medications.ensure();
       const items: BillItem[] = mentioned.map(mention => {
         const medication = priceList.find(m => m.id === mention.medicationId);
-        const price = medication?.listPrice ?? 0;
+        const list = medication?.listPrice ?? 0;
+        const price = medication ? sellingPriceOf(medication) : 0; // charged after the discount
         return {
           id: `${mention.medicationId}-${Date.now()}`,
           description: mention.medicationName,
           medicationId: medication?.id,
           quantity: 1,
-          originalUnitPrice: price,
+          originalUnitPrice: list,
           unitPrice: price,
           total: price,
+          ...(medication?.drugSchedule ? { drugSchedule: medication.drugSchedule } : {}),
         };
       });
       if (items.some(item => item.originalUnitPrice === 0)) {
@@ -266,11 +269,16 @@ function PharmacyStatus({ order, onSend, onDispense, canCollect }: NotePharmacy)
       <span className="text-muted-foreground">
         {!order ? t('Not sent to the pharmacy')
           : order.status === 'Requested' ? t('Sent to the pharmacy · waiting')
-            : bill ? `${t('Dispensed')} · ${t('Bill {id}', { id: bill.id })} · ${formatINR(bill.amount)} · ${t(bill.status)}` : t('Dispensed')}
+            : bill ? `${t('Dispensed')} · ${bill.code ?? bill.id} · ${formatINR(bill.amount)} · ${t(bill.status)}` : t('Dispensed')}
       </span>
       <span className="flex gap-2">
         {onSend && <Button size="sm" variant="outline" onClick={onSend}><Send className="mr-2 h-3 w-3" /> {t('Send to Pharmacy')}</Button>}
         {onDispense && <Button size="sm" onClick={onDispense}><PackageCheck className="mr-2 h-3 w-3" /> {t('Dispense')}</Button>}
+        {bill && order?.status === 'Dispensed' && (
+          <Button size="sm" variant="outline" asChild>
+            <Link href={`/billing/print?billId=${bill.id}`}><Printer className="mr-2 h-3 w-3" /> {t('Print receipt')}</Link>
+          </Button>
+        )}
         {canCollect && bill && bill.status !== 'Paid' && bill.status !== 'Cancelled' && (
           <Button size="sm" variant="outline" asChild>
             <Link href={`/billing/form?billId=${bill.id}`}><IndianRupee className="mr-2 h-3 w-3" /> {t('Collect payment')}</Link>

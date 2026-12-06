@@ -181,6 +181,30 @@ database enforces the same rules with row level security.
   items, total in words, payment method and who received it. Once paid it prints as a **Payment
   Receipt**; saving a bill as Paid opens the receipt straight away. Print buttons are on the bill,
   the Billing list and the patient's bills.
+- **Three prices and billing codes:**
+  - *Prices.* Every pharmacy item has a **cost price** (what the vendor charges us), a **list
+    price** (what we quote) and a **selling price** (what we charge after the discount; enter the
+    discount % or the price, empty means the list price), and the form shows the margin. Tests, scans
+    and procedures (Setup → Medical Tests) have a list and a selling price, and an optional cost
+    for tests we send out. Bills charge the selling price and keep the list price, so the discount
+    shows on the bill and the receipt. Purchases are entered at the cost price, and stock is valued
+    at it until a purchase is recorded.
+  - *Billing codes.* Every bill gets a short code from its kind: **PHA** (pharmacy), **LAB** (lab
+    test), **RAD** (radiology) or **TRT** (treatment and consultation), for example
+    `PHA-00012`, numbered separately for each kind. It never changes, shows on the bill, the
+    receipt, the Billing list and the patient page, and can be given to the pharmacist, the payment
+    collector or the accountant. Billing → **Find a bill by billing code** opens it whatever its
+    date. Test bills take their kind from the test (Lab Test, Radiology or Procedure); on other bills
+    choose it under "Kind of bill".
+  - *Drug category.* Each pharmacy item can be marked **OTC, H, H1, H2 or X**. It is shown when
+    dispensing (H1 and X remind the pharmacist to keep the register entry) and on the receipt.
+  - *Receipt after dispensing.* **Dispense & print receipt** (and **Print receipt** afterwards, on
+    Pharmacy Orders and the care note) prints the pharmacy receipt for the patient: the medicines
+    given with quantity, list price, discount and price, the drug category, the total and the
+    billing code, with payment due until it is marked paid.
+- **CSV import templates:** every "Import from CSV" (pharmacy items, materials, medical tests,
+  vendors, staff, referring doctors) has a **Download template** button: a file with the right
+  column headings in order and sample rows to replace, ready to fill in and upload.
 - **Pharmacy and Inventory:** the Pharmacy list (Pharmacy & Stock → Pharmacy) holds what the
   pharmacy sells; Materials holds consumables. **Inventory** shows the stock on hand of both, its
   value at average purchase cost, what came in and went out in any period, and a **Needs refill**

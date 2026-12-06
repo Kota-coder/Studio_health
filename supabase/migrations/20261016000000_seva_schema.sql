@@ -594,6 +594,39 @@ alter table public.medical_test_catalog add column if not exists fields jsonb no
 -- No template is stored as null too (rows added together may send it as null).
 alter table public.medical_test_catalog alter column fields drop not null;
 alter table public.patient_tests add column if not exists result_fields jsonb;
+
+-- Three prices on what the hospital sells: cost (paid to the vendor, for stock bought in),
+-- list (quoted to the customer) and selling (after the discount; empty means the list price).
+-- Tests and procedures usually have no cost. list_price / default_price stay the list price.
+alter table public.medications         add column if not exists cost_price    numeric(12, 2);
+alter table public.medications         add column if not exists selling_price numeric(12, 2);
+alter table public.medical_test_catalog add column if not exists cost_price    numeric(12, 2);
+alter table public.medical_test_catalog add column if not exists selling_price numeric(12, 2);
+-- Drug schedule: OTC, H, H1, H2 or X (empty: not recorded).
+alter table public.medications add column if not exists drug_schedule text;
+alter table public.medications drop constraint if exists medications_drug_schedule_check;
+alter table public.medications add constraint medications_drug_schedule_check
+  check (drug_schedule is null or drug_schedule in ('OTC', 'H', 'H1', 'H2', 'X'));
+-- What kind of service a catalog entry is, which decides its bills' billing code.
+alter table public.medical_test_catalog add column if not exists service_type text;
+update public.medical_test_catalog
+   set service_type = case when coalesce(category, '') || ' ' || name ~* '(imaging|radiolog|x-?ray|\mmri\M|\mct\M|ultrasound|sonograph|mammograph)'
+                           then 'Radiology' else 'Lab Test' end
+ where service_type is null;
+alter table public.medical_test_catalog alter column service_type set default 'Lab Test';
+alter table public.medical_test_catalog drop constraint if exists medical_test_catalog_service_type_check;
+alter table public.medical_test_catalog add constraint medical_test_catalog_service_type_check
+  check (service_type is null or service_type in ('Lab Test', 'Radiology', 'Procedure'));
+
+-- Billing codes: every bill gets a short code by kind (PHA pharmacy, LAB lab test, RAD
+-- radiology, TRT treatment and consultation) that can be given to the pharmacist, the payment
+-- collector or the accountant. Numbered separately for each kind; never changes.
+alter table public.bills add column if not exists bill_category text;
+alter table public.bills add column if not exists billing_code  text;
+create sequence if not exists public.billing_code_pha_seq;
+create sequence if not exists public.billing_code_lab_seq;
+create sequence if not exists public.billing_code_rad_seq;
+create sequence if not exists public.billing_code_trt_seq;
 -- Medical history, kept on the patient and shown at the top of the patient page.
 alter table public.patients add column if not exists allergies           text;
 alter table public.patients add column if not exists chronic_conditions  text;
@@ -1108,6 +1141,57 @@ begin
   return new;
 end
 $$;
+-- The next billing code for a kind of bill: PHA-00001, LAB-00001, RAD-00001, TRT-00001, ...
+create or replace function public.next_billing_code(category text) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  prefix text;
+  n bigint;
+begin
+  if category = 'Pharmacy' then prefix := 'PHA'; n := nextval('public.billing_code_pha_seq');
+  elsif category = 'Lab' then prefix := 'LAB'; n := nextval('public.billing_code_lab_seq');
+  elsif category = 'Radiology' then prefix := 'RAD'; n := nextval('public.billing_code_rad_seq');
+  else prefix := 'TRT'; n := nextval('public.billing_code_trt_seq');
+  end if;
+  return prefix || '-' || case when n < 100000 then lpad(n::text, 5, '0') else n::text end;
+end
+$$;
+
+-- A bill's kind follows its type (pharmacy bills are Pharmacy; others are Treatment, Lab or
+-- Radiology), and its code is given once, by the database, when the bill is created.
+create or replace function public.stamp_billing_code() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.bill_type = 'Pharmacy' then
+    new.bill_category := 'Pharmacy';
+  elsif new.bill_category is null or new.bill_category not in ('Lab', 'Radiology', 'Treatment') then
+    new.bill_category := 'Treatment';
+  end if;
+  if tg_op = 'INSERT' then
+    new.billing_code := public.next_billing_code(new.bill_category);
+  elsif old.billing_code is not null then
+    new.billing_code := old.billing_code;
+  else
+    new.billing_code := public.next_billing_code(new.bill_category);
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists bills_stamp_code on public.bills;
+create trigger bills_stamp_code before insert or update on public.bills
+  for each row execute function public.stamp_billing_code();
+create unique index if not exists bills_billing_code_idx on public.bills (billing_code);
+
+-- Bills made before billing codes existed get theirs, oldest first.
+do $$
+declare r record;
+begin
+  for r in select id from public.bills where billing_code is null order by created_at, id loop
+    update public.bills set bill_category = bill_category where id = r.id;
+  end loop;
+end
+$$;
+
 drop trigger if exists bills_guard_pharmacy on public.bills;
 create trigger bills_guard_pharmacy before insert or update of bill_type on public.bills
   for each row execute function public.guard_pharmacy_bill();
@@ -1287,7 +1371,7 @@ returns jsonb
 language sql stable security invoker set search_path = public as $$
   with items as (
     select 'pharmacy' as kind, id, name, coalesce(unit_of_measure, '') as unit, coalesce(treatment, '') as category,
-           list_price, reorder_level
+           coalesce(cost_price, list_price) as list_price, reorder_level
     from public.medications
     union all
     select 'material', id, name, coalesce(unit_of_measure, ''), coalesce(category, ''), list_price, reorder_level

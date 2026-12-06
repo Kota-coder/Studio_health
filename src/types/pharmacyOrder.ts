@@ -7,6 +7,7 @@ export interface PharmacyOrderItem {
   medicationName: string;
   dosage?: string;
   quantity?: number; // set by the pharmacy when dispensing
+  unitPrice?: number; // the selling price charged, kept when dispensing
 }
 
 export interface PharmacyOrder {
@@ -23,5 +24,5 @@ export interface PharmacyOrder {
   billId?: string;
   createdAt: string;
   patientName?: string; // filled in by the pharmacy queue
-  bill?: { id: string; status: string; amount: number };
+  bill?: { id: string; status: string; amount: number; code?: string }; // code: the billing code
 }

@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { Printer } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -11,13 +13,21 @@ import { useWorkflow } from '@/hooks/use-workflow';
 import { inventory, medications as medicationsRepo, pharmacyOrders } from '@/lib/data';
 import { formatINR } from '@/lib/format';
 import { formatQty } from '@/lib/inventory';
+import { discountPercent, needsRegisterEntry, sellingPriceOf } from '@/lib/pricing';
 import type { PharmacyOrder } from '@/types/pharmacyOrder';
 
-interface Line { medicationId: string; medicationName: string; dosage?: string; quantity: string; unitPrice: number; onHand: number | null; unit: string }
+interface Line {
+  medicationId: string; medicationName: string; dosage?: string; quantity: string;
+  listPrice: number; unitPrice: number; // list price, and the selling price charged
+  schedule?: string | null; onHand: number | null; unit: string;
+}
+
+type After = 'none' | 'print' | 'pay';
 
 // Dispenses a pharmacy order: the pharmacist sets how much of each medicine is given (0 to
-// leave one out), sees the stock and prices, and confirms. That makes the pharmacy bill
-// (Unpaid), takes the medicines out of stock, and offers to collect the payment.
+// leave one out), sees the stock, the drug schedule and the prices (the selling price is what
+// is charged), and confirms. That makes the pharmacy bill (Unpaid; it gets a PHA billing code),
+// takes the medicines out of stock, and can print the patient's receipt or collect payment.
 export function DispenseDialog({ order, patientName, open, onOpenChange, onDone }: {
   order: PharmacyOrder;
   patientName: string;
@@ -41,7 +51,8 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
         const onHand = stock.find(s => s.kind === 'pharmacy' && s.id === item.medicationId)?.onHand ?? null;
         return {
           medicationId: item.medicationId, medicationName: item.medicationName, dosage: item.dosage,
-          quantity: String(item.quantity ?? 1), unitPrice: med?.listPrice ?? 0, onHand, unit: med?.unitOfMeasure ?? '',
+          quantity: String(item.quantity ?? 1), listPrice: med?.listPrice ?? 0, unitPrice: med ? sellingPriceOf(med) : 0,
+          schedule: med?.drugSchedule, onHand, unit: med?.unitOfMeasure ?? '',
         };
       }));
     }).catch(() => toast({ title: t('Could not load the medicines'), variant: 'destructive' }));
@@ -49,18 +60,21 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
 
   const qty = (line: Line) => Math.max(Number(line.quantity) || 0, 0);
   const total = (lines ?? []).reduce((sum, line) => sum + qty(line) * line.unitPrice, 0);
+  const canSubmit = !isSaving && !!lines && lines.some(l => qty(l) > 0);
 
-  const dispense = async (collectNow: boolean) => {
+  const dispense = async (after: After) => {
     if (!lines) return;
     setIsSaving(true);
     try {
-      const billId = await pharmacyOrders.dispense(order, patientName, lines.map(line => ({
-        medicationId: line.medicationId, medicationName: line.medicationName, dosage: line.dosage, quantity: qty(line), unitPrice: line.unitPrice,
+      const bill = await pharmacyOrders.dispense(order, patientName, lines.map(line => ({
+        medicationId: line.medicationId, medicationName: line.medicationName, dosage: line.dosage, quantity: qty(line),
+        unitPrice: line.unitPrice, listPrice: line.listPrice, drugSchedule: line.schedule,
       })));
-      toast({ title: t('Dispensed'), description: t('Bill {id} for {amount} is waiting for payment.', { id: billId, amount: formatINR(total) }) });
+      toast({ title: t('Dispensed'), description: t('Bill {id} for {amount} is waiting for payment.', { id: bill.billingCode ?? bill.id, amount: formatINR(total) }) });
       onOpenChange(false);
       onDone();
-      if (collectNow) router.push(`/billing/form?billId=${billId}`);
+      if (after === 'pay') router.push(`/billing/form?billId=${bill.id}`);
+      if (after === 'print') router.push(`/billing/print?billId=${bill.id}`);
     } catch (e) {
       toast({ title: t('Could not dispense'), description: e instanceof Error ? e.message : undefined, variant: 'destructive' });
     } finally {
@@ -79,15 +93,21 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
           <div className="space-y-3">
             {lines.map((line, index) => {
               const short = line.onHand != null && qty(line) > line.onHand;
+              const discount = discountPercent(line.listPrice, line.unitPrice);
               return (
                 <div key={index} className="rounded-md border p-3 text-sm">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-medium break-words">{line.medicationName}</p>
+                      <p className="flex flex-wrap items-center gap-2 font-medium break-words">
+                        {line.medicationName}
+                        {line.schedule && line.schedule !== 'OTC' && <Badge variant={needsRegisterEntry(line.schedule) ? 'destructive' : 'secondary'}>{t('Schedule {s}', { s: line.schedule })}</Badge>}
+                      </p>
                       {line.dosage && <p className="text-xs text-muted-foreground break-words">{line.dosage}</p>}
                       <p className={`text-xs ${short ? 'font-semibold text-destructive' : 'text-muted-foreground'}`}>
                         {t('In stock')}: {line.onHand != null ? `${formatQty(line.onHand)}${line.unit ? ` ${line.unit}` : ''}` : '—'} · {formatINR(line.unitPrice)} {t('each')}
+                        {discount > 0 && <> ({t('list')} <s>{formatINR(line.listPrice)}</s>, {t('{n}% off', { n: discount })})</>}
                       </p>
+                      {needsRegisterEntry(line.schedule) && <p className="text-xs text-destructive">{t('Schedule {s}: keep the register entry for this sale.', { s: line.schedule ?? '' })}</p>}
                     </div>
                     <div className="w-20 shrink-0">
                       <Input type="number" inputMode="decimal" min={0} step="any" aria-label={t('Quantity of {name}', { name: line.medicationName })}
@@ -101,10 +121,11 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
             <p className="text-right font-semibold">{t('Total')}: {formatINR(total)}</p>
           </div>
         )}
-        <DialogFooter className="gap-2">
+        <DialogFooter className="gap-2 sm:flex-wrap">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>{t('Cancel')}</Button>
-          <Button variant="outline" onClick={() => dispense(false)} disabled={isSaving || !lines || !lines.some(l => qty(l) > 0)}>{t('Dispense & bill')}</Button>
-          {canTakePayment && <Button onClick={() => dispense(true)} disabled={isSaving || !lines || !lines.some(l => qty(l) > 0)}>{t('Dispense & collect payment')}</Button>}
+          <Button variant="outline" onClick={() => dispense('none')} disabled={!canSubmit}>{t('Dispense & bill')}</Button>
+          {canTakePayment && <Button variant="outline" onClick={() => dispense('pay')} disabled={!canSubmit}>{t('Dispense & collect payment')}</Button>}
+          <Button onClick={() => dispense('print')} disabled={!canSubmit}><Printer className="mr-2 h-4 w-4" /> {t('Dispense & print receipt')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

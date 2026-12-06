@@ -63,7 +63,7 @@ export default function ReferringDoctorsPage() {
     <PageBody>
       <PageHeader icon={HeartHandshake} title={t('Referring Doctors')} description={t('Doctors outside the hospital who send patients here.')}
         actions={<>
-          <CsvImport what={t('referring doctors')} importRows={importRows}
+          <CsvImport what={t('referring doctors')} templateFile="referring-doctors-template.csv" importRows={importRows}
             columns={[
               { name: 'Name', required: true },
               { name: 'Hospital/Clinic Name', required: true },

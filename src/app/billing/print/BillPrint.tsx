@@ -12,11 +12,16 @@ import { useT } from '@/components/language-provider';
 import { bills as billsRepo } from '@/lib/data';
 import { rupeesInWords } from '@/lib/amount-in-words';
 import { formatDate, formatINR, patientDisplayId } from '@/lib/format';
+import { billCategoryLabel, discountPercent } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill } from '@/types/billing';
 
 // A bill on the hospital's letterhead, to print or save as PDF for the patient. Once the bill
-// is paid it is a receipt (payment date, method and who received it). The printed bill stays in English.
+// is paid it is a receipt (payment date, method and who received it); a pharmacy bill is a
+// receipt for the medicines given as soon as they are dispensed, with payment still due until
+// it is paid. It shows the billing code (to give to the pharmacist, the payment collector or
+// the accountant) and, where there is a discount, the list price, the discount and the price
+// charged. The printed bill stays in English.
 export default function BillPrint() {
   const t = useT();
   const router = useRouter();
@@ -40,7 +45,14 @@ export default function BillPrint() {
 
   const paid = bill.paymentStatus === 'Paid';
   const cancelled = bill.paymentStatus === 'Cancelled';
-  const title = paid ? 'Payment Receipt' : cancelled ? 'Bill (Cancelled)' : 'Bill';
+  const pharmacy = bill.billCategory === 'Pharmacy' || bill.billType === 'Pharmacy';
+  // A pharmacy bill is the receipt for the medicines given, paid or not.
+  const title = pharmacy
+    ? (paid ? 'Pharmacy Payment Receipt' : cancelled ? 'Pharmacy Receipt (Cancelled)' : 'Pharmacy Receipt')
+    : paid ? 'Payment Receipt' : cancelled ? 'Bill (Cancelled)' : 'Bill';
+  const showPrices = bill.items.some(item => (item.originalUnitPrice ?? 0) > item.unitPrice);
+  const listTotal = bill.items.reduce((sum, item) => sum + (item.originalUnitPrice ?? item.unitPrice) * item.quantity, 0);
+  const discountGiven = Math.max(0, listTotal - bill.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
   const Detail = ({ label, value }: { label: string; value?: string | null }) => (
     <div><dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt><dd className="text-sm font-medium">{value || '—'}</dd></div>
   );
@@ -58,7 +70,9 @@ export default function BillPrint() {
       </div>
       {!paid && !cancelled && (
         <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200 print:hidden">
-          This bill is {bill.paymentStatus === 'Partially Paid' ? 'partly paid' : 'not paid yet'}. It prints as a bill; once it is marked Paid it prints as a receipt.
+          {pharmacy
+            ? `This is the receipt for the medicines given. Payment is ${bill.paymentStatus === 'Partially Paid' ? 'partly' : 'still'} due; once it is marked Paid the receipt shows the payment.`
+            : `This bill is ${bill.paymentStatus === 'Partially Paid' ? 'partly paid' : 'not paid yet'}. It prints as a bill; once it is marked Paid it prints as a receipt.`}
         </p>
       )}
 
@@ -68,7 +82,13 @@ export default function BillPrint() {
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold">{title}</h1>
-            <p className="text-sm text-muted-foreground">{bill.billType ? `${bill.billType} bill` : 'Bill'} {bill.id}</p>
+            <p className="text-sm text-muted-foreground">{billCategoryLabel(bill.billCategory)} · {bill.id}</p>
+            {bill.billingCode && (
+              <p className="mt-2 inline-block rounded-md border-2 border-foreground px-3 py-1">
+                <span className="block text-[10px] uppercase tracking-wide text-muted-foreground">Billing code</span>
+                <span className="font-mono text-xl font-bold tracking-wider">{bill.billingCode}</span>
+              </p>
+            )}
           </div>
           <span className={cn('rounded-md border-2 px-3 py-1 text-sm font-bold uppercase tracking-wide',
             paid ? 'border-green-600 text-green-700 dark:text-green-400' : cancelled ? 'border-muted-foreground text-muted-foreground' : 'border-amber-600 text-amber-700 dark:text-amber-400')}>
@@ -91,7 +111,9 @@ export default function BillPrint() {
               <TableHead className="w-8">#</TableHead>
               <TableHead>Description</TableHead>
               <TableHead className="text-right">Qty</TableHead>
-              <TableHead className="text-right">Rate</TableHead>
+              {showPrices && <TableHead className="hidden text-right sm:table-cell print:table-cell">List price</TableHead>}
+              {showPrices && <TableHead className="hidden text-right sm:table-cell print:table-cell">Discount</TableHead>}
+              <TableHead className="text-right">{showPrices ? 'Price' : 'Rate'}</TableHead>
               <TableHead className="text-right">Amount</TableHead>
             </TableRow>
           </TableHeader>
@@ -99,8 +121,17 @@ export default function BillPrint() {
             {bill.items.map((item, index) => (
               <TableRow key={item.id || index}>
                 <TableCell>{index + 1}</TableCell>
-                <TableCell className="break-words">{item.description}</TableCell>
+                <TableCell className="break-words">
+                  {item.description}
+                  {item.drugSchedule && item.drugSchedule !== 'OTC' && <span className="block text-xs text-muted-foreground">Schedule {item.drugSchedule}</span>}
+                </TableCell>
                 <TableCell className="text-right tabular-nums">{item.quantity}</TableCell>
+                {showPrices && <TableCell className="hidden text-right tabular-nums sm:table-cell print:table-cell">{formatINR(item.originalUnitPrice ?? item.unitPrice)}</TableCell>}
+                {showPrices && (
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell print:table-cell">
+                    {discountPercent(item.originalUnitPrice, item.unitPrice) > 0 ? `${discountPercent(item.originalUnitPrice, item.unitPrice)}%` : '—'}
+                  </TableCell>
+                )}
                 <TableCell className="text-right tabular-nums">{formatINR(item.unitPrice)}</TableCell>
                 <TableCell className="text-right tabular-nums">{formatINR(item.total)}</TableCell>
               </TableRow>
@@ -108,17 +139,18 @@ export default function BillPrint() {
           </TableBody>
           <TableFooter>
             <TableRow>
-              <TableCell colSpan={4} className="text-right font-semibold">Total</TableCell>
+              <TableCell colSpan={showPrices ? 6 : 4} className="text-right font-semibold">Total</TableCell>
               <TableCell className="text-right font-bold tabular-nums">{formatINR(bill.totalAmount)}</TableCell>
             </TableRow>
           </TableFooter>
         </Table>
 
+        {discountGiven > 0 && <p className="text-sm"><span className="text-muted-foreground">Discount given:</span> <span className="font-medium">{formatINR(discountGiven)}</span> <span className="text-muted-foreground">(list total {formatINR(listTotal)})</span></p>}
         <p className="text-sm"><span className="text-muted-foreground">{paid ? 'Amount received:' : 'Amount:'}</span> <span className="font-medium">{rupeesInWords(bill.totalAmount)}</span></p>
         {bill.notes && <p className="text-sm"><span className="text-muted-foreground">Notes:</span> {bill.notes}</p>}
 
         <footer className="flex flex-wrap items-end justify-between gap-6 border-t pt-4 text-xs text-muted-foreground">
-          <p>{paid ? 'Thank you. ' : ''}This is a computer-generated {paid ? 'receipt' : 'bill'}. Printed {formatDate(new Date(), 'dd MMM yyyy, h:mm a')}.</p>
+          <p>{paid ? 'Thank you. ' : ''}This is a computer-generated {paid || pharmacy ? 'receipt' : 'bill'}. Printed {formatDate(new Date(), 'dd MMM yyyy, h:mm a')}.</p>
           <div className="text-center">
             <div className="h-10 w-40 border-b" />
             <p className="mt-1">Authorised signature</p>

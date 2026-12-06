@@ -116,9 +116,9 @@ export function TestsSection({ patient, staff, bills, requests: allRequests, onR
       const list = await catalog.ensure();
       const item = list.find(c => c.id === test.testTypeId)
         ?? list.find(c => c.name.trim().toLowerCase() === test.testTypeName.trim().toLowerCase());
-      const bill = await billsRepo.createForTest(patient, test, item?.defaultPrice || 0);
+      const bill = await billsRepo.createForTest(patient, test, item);
       await Promise.all([onBilled(), onSaved()]);
-      toast({ title: 'Bill created', description: `Bill ${bill.id} created for test.` });
+      toast({ title: 'Bill created', description: `Bill ${bill.billingCode ?? bill.id} created for test.` });
     } catch (e) {
       console.error('Failed to create test bill:', e);
       toast({ title: 'Could not create the bill', description: 'Could not create test bill.', variant: 'destructive' });
@@ -230,7 +230,7 @@ function TestCard({ test, bill, canCollect, canBillTest, onBill }: {
       {bill && (
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2 text-xs">
           <span className="text-muted-foreground">
-            {t('Billed')}: {bill.id}{bill.totalAmount != null ? ` · ${formatINR(bill.totalAmount)}` : ''}{bill.paymentStatus ? ` · ${t(bill.paymentStatus)}` : ''}
+            {t('Billed')}: <span className="font-mono">{bill.billingCode ?? bill.id}</span>{bill.totalAmount != null ? ` · ${formatINR(bill.totalAmount)}` : ''}{bill.paymentStatus ? ` · ${t(bill.paymentStatus)}` : ''}
           </span>
           {canCollect && bill.paymentStatus !== 'Paid' && bill.paymentStatus !== 'Cancelled' && (
             <Button variant="outline" size="sm" asChild>

@@ -8,14 +8,17 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
+import { PriceFields, emptyPrices, pricesFrom, readPrices, type PriceState } from '@/components/price-fields';
 import { TestParametersEditor, fromDrafts, toDrafts, type ParameterDraft } from '@/components/test-parameters-editor';
+import { SERVICE_TYPES } from '@/lib/pricing';
 import { builtinParameters } from '@/lib/test-templates';
 import { useToast } from '@/hooks/use-toast';
 import { testCatalog as testCatalogRepo } from '@/lib/data';
-import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
+import type { MedicalTestCatalogItem, ServiceType } from '@/types/medicalTestCatalogItem';
 
 // Add or edit a medical test: its price and its result template (the parameters the lab
 // fills in). Access is checked by PageGuard.
@@ -29,7 +32,8 @@ export default function MedicalTestFormPage() {
   const [name, setName] = useState('');
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
-  const [defaultPrice, setDefaultPrice] = useState('');
+  const [prices, setPrices] = useState<PriceState>(emptyPrices);
+  const [serviceType, setServiceType] = useState<ServiceType>('Lab Test');
   const [parameters, setParameters] = useState<ParameterDraft[]>([]);
   const [isLoading, setIsLoading] = useState(!!editId);
   const [isSaving, setIsSaving] = useState(false);
@@ -45,7 +49,8 @@ export default function MedicalTestFormPage() {
       setName(item.name);
       setCategory(item.category);
       setDescription(item.description || '');
-      setDefaultPrice(item.defaultPrice != null ? String(item.defaultPrice) : '');
+      setPrices(pricesFrom({ cost: item.costPrice, list: item.defaultPrice, selling: item.sellingPrice }));
+      setServiceType(item.serviceType ?? 'Lab Test');
       // A test without its own template starts from the built-in one for its name, if any.
       setParameters(toDrafts(item.fields?.length ? item.fields : builtinParameters(item.name)));
     }).catch(() => toast({ title: 'Could not load the medical test', variant: 'destructive' }))
@@ -57,18 +62,18 @@ export default function MedicalTestFormPage() {
   const handleSubmit = async () => {
     if (!name.trim()) return invalid('Enter the name', 'Test name is required.');
     if (!category.trim()) return invalid('Enter the category', 'Category is required.');
-    let price: number | undefined;
-    if (defaultPrice.trim() !== '') {
-      price = Number(defaultPrice);
-      if (!Number.isFinite(price) || price < 0) return invalid('Check the price', 'Price must be 0 or more, or left empty.');
-    }
+    const read = readPrices(prices, { listRequired: false });
+    if (typeof read === 'string') return invalid('Check the prices', read);
     const fields = fromDrafts(parameters);
     if (typeof fields === 'string') return invalid('Check the result parameters', fields);
     const data: Omit<MedicalTestCatalogItem, 'id'> = {
       name: name.trim(),
       category: category.trim(),
       description: description.trim() || undefined,
-      defaultPrice: price,
+      defaultPrice: read.list ?? undefined,
+      sellingPrice: read.selling,
+      costPrice: read.cost,
+      serviceType,
       fields,
     };
     setIsSaving(true);
@@ -105,9 +110,15 @@ export default function MedicalTestFormPage() {
             <Textarea id="description" value={description} onChange={e => setDescription(e.target.value)} placeholder="What the test is for, or what it includes" />
           </div>
           <div>
-            <Label htmlFor="defaultPrice">Price (₹) (optional)</Label>
-            <Input id="defaultPrice" type="number" inputMode="decimal" value={defaultPrice} onChange={e => setDefaultPrice(e.target.value)} placeholder="e.g., 1200.00" min="0" step="0.01" />
+            <Label htmlFor="serviceType">{t('Kind of service')}</Label>
+            <Select value={serviceType} onValueChange={v => setServiceType(v as ServiceType)}>
+              <SelectTrigger id="serviceType"><SelectValue /></SelectTrigger>
+              <SelectContent>{SERVICE_TYPES.map(s => <SelectItem key={s.value} value={s.value}>{t(s.label)}</SelectItem>)}</SelectContent>
+            </Select>
+            <p className="mt-1 text-xs text-muted-foreground">{t('Decides the billing code of its bills: LAB for lab tests, RAD for radiology, TRT for procedures.')}</p>
           </div>
+          <PriceFields idPrefix="test" value={prices} onChange={setPrices} listRequired={false}
+            costLabel={t('Cost price (₹) (optional)')} costHelp={t('Usually empty. Only for tests we send out and pay for.')} />
         </CardContent>
       </Card>
       <Card>
