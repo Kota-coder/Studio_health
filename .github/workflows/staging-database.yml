@@ -1,0 +1,42 @@
+# Keeps the STAGING hospital's database up to date: whenever a change to the database lands on
+# main, the migration scripts run on staging (the staging app itself redeploys from main on
+# Vercel). Staging is where a change is tried before it goes to the real hospitals.
+#
+# One-time setup (see README, "Releasing to the hospitals"): a GitHub environment called
+# "staging" with the secret STAGING_DATABASE_URL (the staging Supabase project's session pooler
+# connection string).
+name: Update staging database
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'scripts/migrate-hospitals.mjs'
+  workflow_dispatch:
+
+concurrency:
+  group: staging-database
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Update the staging database
+        env:
+          STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: |
+          if [ -z "$STAGING_DATABASE_URL" ]; then
+            echo "::warning::STAGING_DATABASE_URL is not set, so the staging database was not updated. See the README, Releasing to the hospitals."
+            exit 0
+          fi
+          node -e 'require("fs").writeFileSync(process.env.RUNNER_TEMP + "/hospitals.json", JSON.stringify([{ name: "Staging", databaseUrl: process.env.STAGING_DATABASE_URL }]))'
+          node scripts/migrate-hospitals.mjs --config "$RUNNER_TEMP/hospitals.json"

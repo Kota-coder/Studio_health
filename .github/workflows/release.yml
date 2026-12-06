@@ -1,0 +1,80 @@
+# Releases what is on main to EVERY real hospital, in the safe order:
+#   1. update every hospital's database (a failure stops the release, so no hospital gets code
+#      that its database cannot run), then
+#   2. move the "production" branch to this commit, which the hospitals' Vercel projects deploy.
+#
+# Run it from the Actions tab: Release to all hospitals -> Run workflow, with "Use workflow
+# from: main". Leave "Only show what would change" ticked for a rehearsal that changes nothing;
+# untick it to release for real. Try the change on staging first.
+#
+# One-time setup (README, "Releasing to the hospitals"): a GitHub environment called
+# "production" with the secret HOSPITALS_JSON (the contents of hospitals.json: each hospital's
+# name and database URL). Add yourself as a required reviewer of that environment, if your
+# GitHub plan offers it, to make every release wait for an approval.
+name: Release to all hospitals
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only show what would change (a rehearsal; nothing is updated)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  database:
+    name: Update every hospital's database
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Update the databases
+        env:
+          HOSPITALS_JSON: ${{ secrets.HOSPITALS_JSON }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$HOSPITALS_JSON" ]; then
+            echo "::error::The HOSPITALS_JSON secret is not set. See the README, Releasing to the hospitals."
+            exit 1
+          fi
+          printf '%s' "$HOSPITALS_JSON" > "$RUNNER_TEMP/hospitals.json"
+          if [ "$DRY_RUN" = "true" ]; then
+            node scripts/migrate-hospitals.mjs --config "$RUNNER_TEMP/hospitals.json" --dry-run
+          else
+            node scripts/migrate-hospitals.mjs --config "$RUNNER_TEMP/hospitals.json"
+          fi
+
+  promote:
+    name: Send the code to the hospitals
+    needs: database
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move production to this commit
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          git fetch origin production
+          if ! git merge-base --is-ancestor origin/production "$RELEASE_SHA"; then
+            echo "::error::The production branch has changes that main does not. Do not release until they are sorted out by hand."
+            exit 1
+          fi
+          git push origin "$RELEASE_SHA:refs/heads/production"
+          echo "production is now at $RELEASE_SHA. Vercel deploys it to every hospital."

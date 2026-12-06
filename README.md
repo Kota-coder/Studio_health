@@ -73,18 +73,72 @@ hospital's own address; sign in there once with that hospital's login (the brows
 logins, so after that switching is one click). The hospitals still share nothing: the list only
 holds links.
 
-**Updates:** merging to `main` redeploys every hospital's app automatically. When an update
-changes the database it adds or updates a file in `supabase/migrations`; every file there is safe
-to run again. Run them on every hospital at once:
+### Releasing to the hospitals
 
-```bash
-cp hospitals.example.json hospitals.json   # once: each hospital's database URL (never commit it)
-npm run migrate:hospitals -- --dry-run     # see what would run
-npm run migrate:hospitals                  # run it
+Every hospital runs the same code with its own database. An update is tried on a **staging
+hospital** first, then released to all the real hospitals together, database first.
+
+```
+pull request → main ──► staging app (Vercel) + staging database (automatic)
+                 │          try it here
+                 ▼
+   Actions → "Release to all hospitals" ──► 1. every hospital's database is updated
+                                             2. the `production` branch moves to this commit
+                                             3. Vercel deploys `production` to every hospital
 ```
 
-The database URL is under *Project Settings → Database → Connection string* (session pooler).
-A hospital that fails (e.g. wrong password) is reported and the others still update.
+**Day to day**
+
+1. Merge your pull request into `main`. The **Check** workflow must pass (type-check and build).
+   The staging app redeploys by itself, and if the change touches `supabase/migrations`, the
+   staging database is updated too (**Update staging database**).
+2. Try it on staging.
+3. Open **Actions → Release to all hospitals → Run workflow** (from `main`). The first time for a
+   release, leave **Only show what would change** ticked: it lists what would run on every
+   hospital and changes nothing. Then run it again with the box unticked. Databases are updated
+   first. If any hospital fails, the release stops there, so no hospital gets code that its
+   database can't run; fix it and run again (every script is safe to repeat). Only then does
+   `production` move, and Vercel deploys it to every hospital.
+4. To undo a release, revert the change on `main`, try it on staging and release again. Database
+   changes only add things, so they can stay. For something urgent, Vercel's **Instant Rollback**
+   (project → Deployments → the earlier one → Promote) puts the previous version back at once.
+
+Keep database changes **additive** (new columns, tables and functions; don't rename or delete) so
+a hospital that is a step behind keeps working while a release is in progress.
+
+**One-time setup**
+
+*The staging hospital*
+
+1. **Supabase:** create a new project (e.g. "Seva Staging", same region) and note its session
+   pooler connection string (Project Settings → Database). Follow *Going live* above for it: run the
+   schema (or `npm run migrate:hospitals` with a `hospitals.json` that lists only staging), add a
+   Super Admin, then load **Setup → Sample Data** so there is something to try.
+2. **Vercel:** add a new project from this repository, named e.g. `seva-staging`, with the staging
+   Supabase keys (and the Gemini key). Leave its **Production Branch** as `main`.
+
+*The real hospitals*
+
+3. In **each hospital's Vercel project → Settings → Git → Production Branch**, enter
+   `production` and save. From then on a merge to `main` only makes a preview there, and the
+   hospital changes only when you release. (The `production` branch already exists.)
+
+*GitHub (Settings → Environments)*
+
+4. Create an environment **staging** with the secret `STAGING_DATABASE_URL` (the staging
+   connection string).
+5. Create an environment **production** with the secret `HOSPITALS_JSON`: paste the whole content
+   of your `hospitals.json` (see `hospitals.example.json`: each hospital's name and database URL).
+   If your GitHub plan offers it, add yourself under **Required reviewers**, so every release waits
+   for your approval. Add a hospital to this secret when you add the hospital.
+6. Recommended: Settings → Branches → a rule for `main` that requires the **Check** workflow and a
+   pull request, and a rule for `production` that stops anyone pushing to it directly (the release
+   workflow moves it).
+
+You can still update databases by hand with `npm run migrate:hospitals` (see above).
+
+**A new real hospital** also needs: its Supabase project and Vercel project (*Going live*), the
+Vercel **Production Branch** set to `production`, and an entry in the `HOSPITALS_JSON` secret.
 
 ## Features
 
