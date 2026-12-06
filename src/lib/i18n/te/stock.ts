@@ -164,4 +164,13 @@ export const STOCK: Record<string, string> = {
   'Radiology': 'రేడియాలజీ',
   'Procedure / treatment': 'చికిత్స / ప్రక్రియ',
   'Treatment / consultation': 'చికిత్స / కన్సల్టేషన్',
+  // Bill discount
+  'Discount on the whole bill': 'మొత్తం బిల్లుపై డిస్కౌంట్',
+  'Discount': 'డిస్కౌంట్',
+  'Percent (%)': 'శాతం (%)',
+  'Amount (₹)': 'మొత్తం (₹)',
+  'Reason (optional)': 'కారణం (ఐచ్ఛికం)',
+  'The patient sees one discount of {amount}. Behind it, each line carries its share in proportion to its amount.': 'రోగికి {amount} ఒకే డిస్కౌంట్‌గా కనిపిస్తుంది. లోపల, ప్రతి వరుస తన మొత్తానికి అనులోమంగా తన వాటాను భరిస్తుంది.',
+  'after discount': 'డిస్కౌంట్ తర్వాత',
+  'Subtotal': 'ఉప మొత్తం',
 };

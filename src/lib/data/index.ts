@@ -893,11 +893,13 @@ function billFromRow(row: Row): Bill {
   const bill = fromRow<Bill>(rest);
   bill.items = bill.items ?? [];
   bill.totalAmount = Number(bill.totalAmount);
+  bill.discountAmount = Number(bill.discountAmount ?? 0);
+  bill.discountPercent = numberOrNull(bill.discountPercent);
   bill.auditLog = [];
   return bill;
 }
 
-const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
+const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
   + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at';
 
 export const bills = invalidatesOnWrite({

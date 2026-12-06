@@ -28,6 +28,7 @@ import { uploadNewImages } from '@/lib/storage';
 import { formatQty } from '@/lib/inventory';
 import { bills as billsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, testCatalog, type BillFields } from '@/lib/data';
 import { formatDate, formatINR, parseStoredDate, patientDisplayId, toDMY } from '@/lib/format';
+import { applyDiscount, discountFor, type DiscountMode } from '@/lib/discount';
 import { billCategoryLabel, categoryForService, sellingPriceOf } from '@/lib/pricing';
 import { methodChoices } from '@/types/paymentMethod';
 import type { Patient } from '@/types/patient';
@@ -81,6 +82,10 @@ export default function BillingForm() {
   const [billDate, setBillDate] = useState(toDMY(new Date()));
   const [paymentDate, setPaymentDate] = useState('');
   const [billItems, setBillItems] = useState<FormItem[]>([newItem()]);
+  // A discount on the whole bill: shown to the patient as one amount, kept as a share on each line.
+  const [discountMode, setDiscountMode] = useState<DiscountMode>('none');
+  const [discountValue, setDiscountValue] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus | ''>('');
   // Who processed the bill: the person creating it, unless the Super Admin picks someone else.
@@ -121,11 +126,17 @@ export default function BillingForm() {
         setProcessedByName(bill.processedByStaffName ?? null);
         setPaymentStatus(bill.paymentStatus);
         setNotes(bill.notes || '');
+        // Lines are edited at their full price; each line's share of the bill discount is
+        // worked out again from the discount below.
         setBillItems(bill.items.map(item => ({
           ...item,
           id: item.id || `${Date.now()}${Math.random()}`,
           originalUnitPrice: item.originalUnitPrice ?? item.unitPrice,
+          total: item.quantity * item.unitPrice,
         })));
+        if (bill.discountPercent != null && bill.discountPercent > 0) { setDiscountMode('percent'); setDiscountValue(String(bill.discountPercent)); }
+        else if ((bill.discountAmount ?? 0) > 0) { setDiscountMode('amount'); setDiscountValue(String(bill.discountAmount)); }
+        setDiscountReason(bill.discountReason ?? '');
         setAuditLog(bill.auditLog || []);
         setAttachments(bill.attachments || []);
         const parsedBillDate = parseStoredDate(bill.billDate);
@@ -210,7 +221,11 @@ export default function BillingForm() {
     else toast({ title: 'A bill needs at least one item' });
   };
 
-  const grandTotal = billItems.reduce((sum, item) => sum + item.total, 0);
+  // The discount on the whole bill, shared out over the lines in proportion to their amounts.
+  const subtotal = billItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  const discount = discountFor(subtotal, discountMode, Number(discountValue));
+  const priced = applyDiscount(billItems, discount);
+  const grandTotal = Math.round((subtotal - discount) * 100) / 100;
 
   const addAttachments = (files: File[]) => {
     compressImageFiles(files).then(results => setAttachments(prev => [...prev, ...results]));
@@ -225,6 +240,8 @@ export default function BillingForm() {
     if (billItems.some(item => !item.description.trim() || item.quantity <= 0 || item.unitPrice < 0)) {
       return invalid('Check the items', 'Every item needs a description, a quantity above 0 and a price of 0 or more.');
     }
+    if (discountMode !== 'none' && discountValue.trim() !== '' && !(Number(discountValue) >= 0)) return invalid('Check the discount', 'Enter 0 or more.');
+    if (discountMode === 'amount' && Number(discountValue) > subtotal) return invalid('Check the discount', 'The discount cannot be more than the bill.');
     if (!paymentStatus) return invalid('Choose the payment status');
     if (!paymentMethod && paymentStatus !== 'Unpaid') return invalid('Choose the payment method');
     let finalPaymentDate: string | undefined;
@@ -243,12 +260,17 @@ export default function BillingForm() {
         billDate,
         billType,
         billCategory: billType === 'Pharmacy' ? 'Pharmacy' : billCategory,
-        items: billItems.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, medicationId, drugSchedule }) => ({
+        // Each line keeps its share of the discount and its total after it.
+        items: priced.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, discountAmount, medicationId, drugSchedule }) => ({
           id, description, quantity, unitPrice, originalUnitPrice, total,
+          ...(discountAmount > 0 ? { discountAmount } : {}),
           ...(billType === 'Pharmacy' && medicationId ? { medicationId } : {}),
           ...(billType === 'Pharmacy' && drugSchedule ? { drugSchedule } : {}),
         })),
         totalAmount: grandTotal,
+        discountAmount: discount,
+        discountPercent: discount > 0 && discountMode === 'percent' ? Number(discountValue) : null,
+        discountReason: discount > 0 ? discountReason.trim() || null : null,
         paymentMethod,
         paymentStatus,
         paymentDate: finalPaymentDate,
@@ -262,13 +284,13 @@ export default function BillingForm() {
         const justPaid = paymentStatus === 'Paid' && previousStatus !== 'Paid';
         await billsRepo.update(billIdToEdit, billData, {
           actionType: 'Bill Updated',
-          details: `Bill ${billIdToEdit} details updated. Status: ${paymentStatus}.${justPaid ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`,
+          details: `Bill ${billIdToEdit} details updated. Status: ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${justPaid ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`,
         });
         toast({ title: 'Bill saved', description: billIdToEdit });
         // Just paid: straight to the receipt, ready to print.
         router.push(justPaid ? `/billing/print?billId=${billIdToEdit}` : '/billing');
       } else {
-        const created = await billsRepo.create(billData, `Bill created with status ${paymentStatus}.${paymentStatus === 'Paid' ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`);
+        const created = await billsRepo.create(billData, `Bill created with status ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${paymentStatus === 'Paid' ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`);
         toast({ title: 'Bill saved', description: created.billingCode ? `${created.billingCode} (${created.id})` : created.id });
         router.push(paymentStatus === 'Paid' ? `/billing/print?billId=${created.id}` : '/billing');
       }
@@ -418,7 +440,10 @@ export default function BillingForm() {
                   </div>
                   <div className="text-right">
                     <Label>Amount</Label>
-                    <Input value={formatINR(item.total)} readOnly className="w-full bg-muted px-2 text-right sm:w-28" />
+                    <Input value={formatINR(item.quantity * item.unitPrice)} readOnly className="w-full bg-muted px-2 text-right sm:w-28" />
+                    {priced[index]?.discountAmount > 0 && (
+                      <p className="mt-1 text-xs text-muted-foreground">{t('after discount')} {formatINR(priced[index].total)} (−{formatINR(priced[index].discountAmount)})</p>
+                    )}
                   </div>
                   <Button variant="ghost" size="icon" onClick={() => removeItem(index)} className="mb-1 self-end text-destructive hover:bg-destructive/10" title="Remove item">
                     <Trash2 className="h-4 w-4" />
@@ -431,10 +456,51 @@ export default function BillingForm() {
             </Button>
           </Card>
 
-          <p className="text-right">
-            <span className="text-lg font-semibold">{t('Total')}:</span>
-            <span className="ml-2 text-xl font-bold">{formatINR(grandTotal)}</span>
-          </p>
+          <div className="rounded-md border bg-muted/30 p-4">
+            <p className="mb-3 text-sm font-medium">{t('Discount on the whole bill')}</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[10rem_8rem_1fr]">
+              <div>
+                <Label htmlFor="discountMode">{t('Discount')}</Label>
+                <Select value={discountMode} onValueChange={value => { setDiscountMode(value as DiscountMode); if (value === 'none') setDiscountValue(''); }}>
+                  <SelectTrigger id="discountMode"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t('None')}</SelectItem>
+                    <SelectItem value="percent">{t('Percent (%)')}</SelectItem>
+                    <SelectItem value="amount">{t('Amount (₹)')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {discountMode !== 'none' && (
+                <div>
+                  <Label htmlFor="discountValue">{discountMode === 'percent' ? t('Percent (%)') : t('Amount (₹)')}</Label>
+                  <Input id="discountValue" type="number" inputMode="decimal" min="0" max={discountMode === 'percent' ? 100 : undefined} step="0.01"
+                    value={discountValue} onChange={e => setDiscountValue(e.target.value)} />
+                </div>
+              )}
+              {discountMode !== 'none' && (
+                <div>
+                  <Label htmlFor="discountReason">{t('Reason (optional)')}</Label>
+                  <Input id="discountReason" value={discountReason} onChange={e => setDiscountReason(e.target.value)} placeholder="e.g., Senior citizen, staff, package" />
+                </div>
+              )}
+            </div>
+            {discount > 0 && <p className="mt-2 text-xs text-muted-foreground">{t('The patient sees one discount of {amount}. Behind it, each line carries its share in proportion to its amount.', { amount: formatINR(discount) })}</p>}
+          </div>
+
+          <div className="space-y-1 text-right">
+            {discount > 0 && (
+              <>
+                <p className="text-sm text-muted-foreground">{t('Subtotal')}: {formatINR(subtotal)}</p>
+                <p className="text-sm text-muted-foreground">
+                  {t('Discount')}{discountMode === 'percent' && Number(discountValue) > 0 ? ` (${Number(discountValue)}%)` : ''}: −{formatINR(discount)}
+                </p>
+              </>
+            )}
+            <p>
+              <span className="text-lg font-semibold">{t('Total')}:</span>
+              <span className="ml-2 text-xl font-bold">{formatINR(grandTotal)}</span>
+            </p>
+          </div>
 
           {!canTakePayment && (
             <p className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">

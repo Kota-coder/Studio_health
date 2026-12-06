@@ -12,6 +12,7 @@ export interface BillItem {
   total: number; // Calculated: quantity * unitPrice
   medicationId?: string; // Pharmacy bills: the pharmacy item sold (takes it out of stock)
   drugSchedule?: string; // Pharmacy bills: OTC, H, H1, H2 or X, as it was when sold
+  discountAmount?: number; // This line's share of the bill's discount; total is after it
 }
 
 // The name of one of the managed payment methods (payment_methods table), e.g. "Cash", "UPI".
@@ -30,7 +31,12 @@ export interface Bill {
   billCategory?: BillCategory; // set by the database from the type (Treatment unless chosen)
   billingCode?: string; // e.g. PHA-00012, given by the database when the bill is created
   items: BillItem[];
-  totalAmount: number; // Sum of all item totals
+  totalAmount: number; // Sum of all item totals (after the discount)
+  // A discount on the whole bill, shown to the patient as one amount and kept as a share on
+  // each item (item.discountAmount). discountPercent is set when it was entered as a %.
+  discountAmount?: number;
+  discountPercent?: number | null;
+  discountReason?: string | null;
   paymentMethod: PaymentMethod | "";
   paymentStatus: PaymentStatus | "";
   notes?: string;
