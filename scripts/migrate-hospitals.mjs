@@ -68,5 +68,5 @@ for (const hospital of hospitals) {
     await client.end().catch(() => {});
   }
 }
-console.log(failures ? `Done with ${failures} failure(s).` : 'All hospitals are up to date.');
+console.log(failures ? `Done with ${failures} failure(s).` : dryRun ? 'Rehearsal only: nothing was changed.' : 'All hospitals are up to date.');
 process.exit(failures ? 1 : 0);
