@@ -102,6 +102,7 @@ export default function BillingForm() {
   const [attachments, setAttachments] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0); // bumped after saving, to show the saved bill again
 
   useEffect(() => {
     let cancelled = false;
@@ -156,7 +157,7 @@ export default function BillingForm() {
       }
     })();
     return () => { cancelled = true; };
-  }, [billIdToEdit, canAssignProcessor, router, toast, t]);
+  }, [billIdToEdit, canAssignProcessor, router, toast, t, reloadKey]);
 
   useEffect(() => {
     if (billType !== 'Treatment' || !isOn('medicalTests')) return;
@@ -302,12 +303,14 @@ export default function BillingForm() {
           details: `Bill ${billIdToEdit} details updated. Status: ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${justPaid ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`,
         });
         toast({ title: 'Bill saved', description: billIdToEdit });
-        // Just paid: straight to the receipt, ready to print.
-        router.push(justPaid ? `/billing/print?billId=${billIdToEdit}` : '/billing');
+        // Just paid: straight to the receipt, ready to print. Otherwise stay on this bill,
+        // shown again as saved (with its discount status), so it need not be searched for.
+        if (justPaid) router.push(`/billing/print?billId=${billIdToEdit}`);
+        else setReloadKey(k => k + 1);
       } else {
         const created = await billsRepo.create(billData, `Bill created with status ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${paymentStatus === 'Paid' ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`);
         toast({ title: 'Bill saved', description: created.billingCode ? `${created.billingCode} (${created.id})` : created.id });
-        router.push(paymentStatus === 'Paid' ? `/billing/print?billId=${created.id}` : '/billing');
+        router.replace(paymentStatus === 'Paid' ? `/billing/print?billId=${created.id}` : `/billing/form?billId=${created.id}`);
       }
     } catch (e) {
       console.error('Failed to save bill', e);
