@@ -5,6 +5,7 @@ import { CalendarDays, ClipboardList, FlaskConical, IndianRupee, Microscope, Pil
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useFormat, useT } from '@/components/language-provider';
+import { PatientSummaryCard } from '@/components/patient/patient-summary-card';
 import { abnormalValues } from '@/components/patient/results-trend';
 import { useFeatures } from '@/hooks/use-features';
 import { formatINR, parseStoredDate } from '@/lib/format';
@@ -84,6 +85,8 @@ export function PatientOverview({ patient, staff, requests, orders, bills, showB
             detail={unpaid.length ? t('{n} bills', { n: unpaid.length }) : undefined} onClick={() => onOpen('bills')} />
         )}
       </div>
+
+      {isOn('aiAssist') && <PatientSummaryCard patient={patient} requests={requests} orders={orders} />}
 
       <Card className="shadow-lg">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">

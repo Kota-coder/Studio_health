@@ -8,14 +8,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { useT } from '@/components/language-provider';
+import { useLanguage, useT } from '@/components/language-provider';
+import { AiScanButton } from '@/components/ai/ai-scan-button';
+import { DictationButton } from '@/components/ai/dictation-button';
+import { draftCareNote, scanPrescription, translateText } from '@/ai/actions';
+import { AI_ERROR_MESSAGES } from '@/ai/messages';
 import { AddMedicationDialog, type NoteMedication } from '@/components/patient/add-medication-dialog';
 import { AttachmentPicker } from '@/components/patient/attachment-picker';
 import { useStaff } from '@/context/AuthContext';
 import { useFeatures } from '@/hooks/use-features';
 import { useToast } from '@/hooks/use-toast';
 import { useWorkflow } from '@/hooks/use-workflow';
-import { patients as patientsRepo, pharmacyOrders } from '@/lib/data';
+import { medications as medicationsRepo, patients as patientsRepo, pharmacyOrders } from '@/lib/data';
 import { uploadNewImages } from '@/lib/storage';
 import type { TreatmentTemplate } from '@/config/treatmentTemplates';
 import type { Medication } from '@/types/medication';
@@ -34,8 +38,11 @@ export function CareNoteForm({ patient, templates, medications, loadMedications,
   onCancel: () => void;
 }) {
   const t = useT();
+  const { lang } = useLanguage();
   const { toast } = useToast();
   const { isOn } = useFeatures();
+  const aiOn = isOn('aiAssist');
+  const [aiBusy, setAiBusy] = useState(false);
   const currentUser = useStaff();
   const [templateId, setTemplateId] = useState('none');
   const [fields, setFields] = useState<Record<string, FieldValue>>({});
@@ -49,6 +56,40 @@ export function CareNoteForm({ patient, templates, medications, loadMedications,
 
   const template = templateId === 'none' ? null : templates?.find(tpl => tpl.id === templateId) ?? null;
   const setField = (fieldId: string, value: FieldValue) => setFields(prev => ({ ...prev, [fieldId]: value }));
+
+
+  // Tidy the note, or translate it to the other language. Both replace the text with a draft
+  // the person can still edit.
+  const rewrite = async (kind: 'tidy' | 'translate') => {
+    if (!text.trim()) return;
+    setAiBusy(true);
+    try {
+      const result = kind === 'tidy'
+        ? await draftCareNote({ dictation: text, language: lang })
+        : await translateText({ text, to: lang === 'te' ? 'en' : 'te' });
+      if (result.error) toast({ title: t('Could not rewrite the note'), description: t(AI_ERROR_MESSAGES[result.error]), variant: 'destructive' });
+      else setText(result.data);
+    } catch {
+      toast({ title: t('Could not rewrite the note'), variant: 'destructive' });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  // A prescription photo becomes medicines on this note. Matched ones can go to the pharmacy;
+  // the rest are written into the note text for a person to sort out.
+  const scanRx = async (dataUrl: string) => scanPrescription({
+    dataUrl, catalog: (await medicationsRepo.list()).map(m => ({ id: m.id, name: m.name })),
+  });
+  const addPrescription = (data: Awaited<ReturnType<typeof scanPrescription>>['data']) => {
+    if (!data) return;
+    const matched = data.lines.filter(l => l.medicationId);
+    const other = data.lines.filter(l => !l.medicationId);
+    setNoteMedications(prev => [...prev, ...matched.map(l => ({ medicationId: l.medicationId!, medicationName: l.medicationName, dosage: l.dosage || undefined }))]);
+    const extra = [...other.map(l => `${l.medicationName}${l.dosage ? ` (${l.dosage})` : ''}`).map(x => `${t('Not in the pharmacy list')}: ${x}`), data.notes].filter(Boolean).join('\n');
+    if (extra) setText(prev => (prev.trim() ? `${prev.trim()}\n${extra}` : extra));
+    toast({ title: t('Prescription read'), description: t('{n} medicines added. Check them against the prescription.', { n: matched.length }) });
+  };
 
   const save = async () => {
     if (!text.trim() && !template) {
@@ -133,13 +174,23 @@ export function CareNoteForm({ patient, templates, medications, loadMedications,
       <div>
         <Label htmlFor="newNote">General Note Text (Optional if template used)</Label>
         <Textarea id="newNote" value={text} onChange={e => setText(e.target.value)} placeholder={`Add general notes for ${patient.firstName}...`} rows={3} />
+        {aiOn && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            <DictationButton onText={phrase => setText(prev => (prev.trim() ? `${prev.trim()} ${phrase}` : phrase))} />
+            <Button type="button" variant="outline" size="sm" disabled={aiBusy || !text.trim()} onClick={() => rewrite('tidy')}>{t('Tidy up')}</Button>
+            <Button type="button" variant="outline" size="sm" disabled={aiBusy || !text.trim()} onClick={() => rewrite('translate')}>{lang === 'te' ? t('Translate to English') : t('Translate to Telugu')}</Button>
+          </div>
+        )}
       </div>
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label className="font-medium">Medications for this Note Entry</Label>
           {isOn('medications') && (
-            <AddMedicationDialog medications={medications} onOpen={loadMedications} onAdd={med => setNoteMedications(prev => [...prev, med])} />
+            <div className="flex flex-wrap gap-2">
+              {aiOn && <AiScanButton label={t('Scan prescription')} scan={scanRx} onResult={addPrescription} />}
+              <AddMedicationDialog medications={medications} onOpen={loadMedications} onAdd={med => setNoteMedications(prev => [...prev, med])} />
+            </div>
           )}
         </div>
         {noteMedications.length > 0 ? (

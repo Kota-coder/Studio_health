@@ -5,5 +5,6 @@ import { PATIENTS } from './te/patients';
 import { MONEY } from './te/money';
 import { STOCK } from './te/stock';
 import { STAFF_SETUP } from './te/staff-setup';
+import { AI } from './te/ai';
 
-export const TE: Record<string, string> = { ...COMMON, ...PATIENTS, ...MONEY, ...STOCK, ...STAFF_SETUP };
+export const TE: Record<string, string> = { ...COMMON, ...PATIENTS, ...MONEY, ...STOCK, ...STAFF_SETUP, ...AI };
