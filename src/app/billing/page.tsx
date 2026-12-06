@@ -229,7 +229,10 @@ export default function BillingPage() {
               <TableBody>
                 {filteredBills.map(bill => (
                   <TableRow key={bill.id}>
-                    <TableCell className="whitespace-nowrap font-mono text-sm font-semibold">{bill.billingCode ?? '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-sm font-semibold">
+                      {bill.billingCode ?? '—'}
+                      {bill.discountStatus === 'Pending' && <span className="mt-1 block rounded-full bg-amber-100 px-2 py-0.5 font-sans text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">{t('Discount pending approval')}</span>}
+                    </TableCell>
                     <TableCell className="hidden font-medium lg:table-cell">{bill.id}</TableCell>
                     <TableCell>{bill.patientName}</TableCell>
                     <TableCell className="hidden sm:table-cell">

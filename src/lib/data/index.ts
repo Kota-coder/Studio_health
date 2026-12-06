@@ -21,8 +21,9 @@ import type { InventoryItem, InventoryKind, NewStockMovement, StockMovement } fr
 import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
+import type { AppNotification } from '@/types/notification';
 import type { BillItem } from '@/types/billing';
-import { DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
+import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import { toDMY } from '@/lib/format';
 import { categoryForService } from '@/lib/pricing';
 
@@ -383,14 +384,21 @@ export function financialSummary(range: DateRange = {}): Promise<FinancialSummar
 // Hospital profile (name, logo, colour) — one row; see supabase/migrations/20261016000000_seva_schema.sql
 // ---------------------------------------------------------------------------
 
+const profileFromRow = (row: Row): HospitalProfile => {
+  const profile = { ...DEFAULT_PROFILE, ...fromRow<HospitalProfile>(row) };
+  profile.discountLimitAmount = Number(profile.discountLimitAmount ?? DEFAULT_DISCOUNT_LIMITS.amount);
+  profile.discountLimitPercent = Number(profile.discountLimitPercent ?? DEFAULT_DISCOUNT_LIMITS.percent);
+  return profile;
+};
+
 export const hospitalProfile = {
   async get(): Promise<HospitalProfile> {
     const row = check(await db().from('hospital_profile').select('*').eq('id', 1).maybeSingle()) as Row | null;
-    return row ? { ...DEFAULT_PROFILE, ...fromRow<HospitalProfile>(row) } : DEFAULT_PROFILE;
+    return row ? profileFromRow(row) : DEFAULT_PROFILE;
   },
   async update(changes: Partial<HospitalProfile>): Promise<HospitalProfile> {
     const row = check(await db().from('hospital_profile').update(toRow(changes)).eq('id', 1).select().single()) as Row;
-    return { ...DEFAULT_PROFILE, ...fromRow<HospitalProfile>(row) };
+    return profileFromRow(row);
   },
   // Uploads PNGs into a new folder of the public "branding" bucket and returns the folder.
   async uploadBranding(files: Record<string, Blob>): Promise<string> {
@@ -465,6 +473,7 @@ export interface HomeSummary {
   stock?: { outOfStock: number; low: number };
   lab?: { mine: number; waiting: number; urgent: number };
   pharmacy?: { waiting: number; dispensedToday: number };
+  approvals?: { pending: number }; // Super Admin: discounts waiting for approval
 }
 
 export function homeSummary(): Promise<HomeSummary | null> {
@@ -895,11 +904,12 @@ function billFromRow(row: Row): Bill {
   bill.totalAmount = Number(bill.totalAmount);
   bill.discountAmount = Number(bill.discountAmount ?? 0);
   bill.discountPercent = numberOrNull(bill.discountPercent);
+  bill.discountStatus = bill.discountStatus ?? 'None';
   bill.auditLog = [];
   return bill;
 }
 
-const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
+const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, discount_status, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
   + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at';
 
 export const bills = invalidatesOnWrite({
@@ -942,6 +952,22 @@ export const bills = invalidatesOnWrite({
     checkDeleted(await db().from('bills').delete().eq('id', id).select('id'));
   },
 
+  // Bills whose discount waits for the Super Admin, oldest first, and the latest decisions.
+  async listPendingDiscounts(): Promise<Bill[]> {
+    const rows = check(await db().from('bills').select('*').eq('discount_status', 'Pending').order('created_at'));
+    return (rows as Row[]).map(billFromRow);
+  },
+  async listDiscountDecisions(limit = 20): Promise<Bill[]> {
+    const rows = check(await db().from('bills').select('*').in('discount_status', ['Approved', 'Rejected'])
+      .not('discount_decided_at', 'is', null).order('discount_decided_at', { ascending: false }).limit(limit));
+    return (rows as Row[]).map(billFromRow);
+  },
+
+  // The Super Admin's decision on a discount; rejecting puts the bill back to its full price.
+  async decideDiscount(id: string, approve: boolean, note?: string): Promise<void> {
+    check(await db().rpc('decide_discount', { bill: id, approve, note: note?.trim() || null }));
+  },
+
   // The bill with this billing code (e.g. PHA-00012), whatever its date; null when there is none.
   async findByCode(code: string): Promise<Bill | null> {
     const wanted = code.trim().toUpperCase();
@@ -974,7 +1000,37 @@ export const bills = invalidatesOnWrite({
     check(await db().from('patient_tests').update({ bill_id: bill.id }).eq('id', test.id));
     return bill;
   },
-}, ['create', 'update', 'remove', 'createForTest'], ['summary:', 'lab:']);
+}, ['create', 'update', 'remove', 'createForTest', 'decideDiscount'], ['summary:', 'lab:']);
+
+// ---------------------------------------------------------------------------
+// Notifications (the signed-in person's own)
+// ---------------------------------------------------------------------------
+
+const notificationFromRow = (row: Row): AppNotification => fromRow<AppNotification>(row);
+
+export const notifications = {
+  async list(limit = 30): Promise<AppNotification[]> {
+    const rows = check(await db().from('notifications').select('id, kind, title, body, link, created_at, read_at')
+      .order('created_at', { ascending: false }).limit(limit)) as Row[];
+    return rows.map(notificationFromRow);
+  },
+  async unreadCount(): Promise<number> {
+    const { count, error } = await db().from('notifications').select('id', { count: 'exact', head: true }).is('read_at', null);
+    if (error) throw new Error(error.message);
+    return count ?? 0;
+  },
+  async markRead(ids: number[]): Promise<void> {
+    if (ids.length === 0) return;
+    check(await db().from('notifications').update({ read_at: new Date().toISOString() }).in('id', ids).is('read_at', null));
+  },
+  async markAllRead(): Promise<void> {
+    check(await db().from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null));
+  },
+  async remove(ids: number[]): Promise<void> {
+    if (ids.length === 0) return;
+    check(await db().from('notifications').delete().in('id', ids));
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Payments (clinic expenses)

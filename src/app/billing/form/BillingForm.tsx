@@ -28,11 +28,14 @@ import { uploadNewImages } from '@/lib/storage';
 import { formatQty } from '@/lib/inventory';
 import { bills as billsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, testCatalog, type BillFields } from '@/lib/data';
 import { formatDate, formatINR, parseStoredDate, patientDisplayId, toDMY } from '@/lib/format';
-import { applyDiscount, discountFor, type DiscountMode } from '@/lib/discount';
+import { applyDiscount, discountFor, needsApproval, type DiscountMode } from '@/lib/discount';
+import { DEFAULT_DISCOUNT_LIMITS } from '@/lib/branding';
+import { useBranding } from '@/components/branding-provider';
+import { DiscountDecision } from '@/components/billing/discount-decision';
 import { billCategoryLabel, categoryForService, sellingPriceOf } from '@/lib/pricing';
 import { methodChoices } from '@/types/paymentMethod';
 import type { Patient } from '@/types/patient';
-import type { AuditLogEntry, BillCategory, BillItem, BillType, PaymentMethod, PaymentStatus } from '@/types/billing';
+import type { AuditLogEntry, Bill, BillCategory, BillItem, BillType, PaymentMethod, PaymentStatus } from '@/types/billing';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 import type { Medication } from '@/types/medication';
 import type { StaffMember } from '@/types/staff';
@@ -86,6 +89,8 @@ export default function BillingForm() {
   const [discountMode, setDiscountMode] = useState<DiscountMode>('none');
   const [discountValue, setDiscountValue] = useState('');
   const [discountReason, setDiscountReason] = useState('');
+  // Where the bill's discount stands with the Super Admin (read from the saved bill).
+  const [saved, setSaved] = useState<Pick<Bill, 'discountStatus' | 'discountDecisionNote' | 'discountAmount' | 'patientName' | 'billingCode' | 'id'> | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus | ''>('');
   // Who processed the bill: the person creating it, unless the Super Admin picks someone else.
@@ -137,6 +142,7 @@ export default function BillingForm() {
         if (bill.discountPercent != null && bill.discountPercent > 0) { setDiscountMode('percent'); setDiscountValue(String(bill.discountPercent)); }
         else if ((bill.discountAmount ?? 0) > 0) { setDiscountMode('amount'); setDiscountValue(String(bill.discountAmount)); }
         setDiscountReason(bill.discountReason ?? '');
+        setSaved({ id: bill.id, billingCode: bill.billingCode, patientName: bill.patientName, discountAmount: bill.discountAmount, discountStatus: bill.discountStatus, discountDecisionNote: bill.discountDecisionNote });
         setAuditLog(bill.auditLog || []);
         setAttachments(bill.attachments || []);
         const parsedBillDate = parseStoredDate(bill.billDate);
@@ -226,6 +232,12 @@ export default function BillingForm() {
   const discount = discountFor(subtotal, discountMode, Number(discountValue));
   const priced = applyDiscount(billItems, discount);
   const grandTotal = Math.round((subtotal - discount) * 100) / 100;
+  // A discount over the limits needs the Super Admin's approval; the Super Admin's own is approved on saving.
+  const { profile } = useBranding();
+  const limits = { amount: profile.discountLimitAmount ?? DEFAULT_DISCOUNT_LIMITS.amount, percent: profile.discountLimitPercent ?? DEFAULT_DISCOUNT_LIMITS.percent };
+  const isSuperAdmin = currentUser.role === 'Super Admin';
+  const approvalNeeded = needsApproval(discount, subtotal, limits);
+  const holdsForApproval = approvalNeeded && !isSuperAdmin;
 
   const addAttachments = (files: File[]) => {
     compressImageFiles(files).then(results => setAttachments(prev => [...prev, ...results]));
@@ -242,6 +254,9 @@ export default function BillingForm() {
     }
     if (discountMode !== 'none' && discountValue.trim() !== '' && !(Number(discountValue) >= 0)) return invalid('Check the discount', 'Enter 0 or more.');
     if (discountMode === 'amount' && Number(discountValue) > subtotal) return invalid('Check the discount', 'The discount cannot be more than the bill.');
+    if (holdsForApproval && (paymentStatus === 'Paid' || paymentStatus === 'Partially Paid')) {
+      return invalid('This discount needs approval', 'Save the bill as Unpaid. It can be paid once the Super Admin approves the discount.');
+    }
     if (!paymentStatus) return invalid('Choose the payment status');
     if (!paymentMethod && paymentStatus !== 'Unpaid') return invalid('Choose the payment method');
     let finalPaymentDate: string | undefined;
@@ -304,7 +319,7 @@ export default function BillingForm() {
 
   // Only the department responsible takes payment (src/config/responsibilities.ts); others
   // make the bill Unpaid for them.
-  const canTakePayment = canCollect(billType || 'Treatment');
+  const canTakePayment = canCollect(billType || 'Treatment') && !holdsForApproval;
   useEffect(() => {
     if (!isEditMode && !canTakePayment && paymentStatus !== 'Unpaid') setPaymentStatus('Unpaid');
   }, [isEditMode, canTakePayment, paymentStatus]);
@@ -353,6 +368,20 @@ export default function BillingForm() {
             <Link href={`/billing/print?billId=${billIdToEdit}`}><Printer className="mr-2 h-4 w-4" /> {paymentStatus === 'Paid' ? t('Print Receipt') : t('Print Bill')}</Link>
           </Button>
         )} />
+
+      {isEditMode && saved && saved.discountStatus && saved.discountStatus !== 'None' && (
+        <div className={`flex flex-col gap-3 rounded-md border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${
+          saved.discountStatus === 'Pending' ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200'
+            : saved.discountStatus === 'Rejected' ? 'border-destructive/50 bg-destructive/10' : 'border-green-300 bg-green-50 text-green-900 dark:border-green-900 dark:bg-green-950 dark:text-green-200'}`}>
+          <p>
+            {saved.discountStatus === 'Pending' && t('The discount of {amount} is waiting for the Super Admin\'s approval. The bill cannot be paid until it is approved.', { amount: formatINR(saved.discountAmount ?? 0) })}
+            {saved.discountStatus === 'Approved' && t('The discount of {amount} was approved by the Super Admin.', { amount: formatINR(saved.discountAmount ?? 0) })}
+            {saved.discountStatus === 'Rejected' && t('The discount was rejected, so the bill is at its full price.')}
+            {saved.discountDecisionNote ? ` ${saved.discountDecisionNote}` : ''}
+          </p>
+          {saved.discountStatus === 'Pending' && isSuperAdmin && <DiscountDecision bill={saved} onDecided={() => window.location.reload()} />}
+        </div>
+      )}
 
       <Card>
         <CardContent className="grid gap-6 pt-6">
@@ -485,6 +514,13 @@ export default function BillingForm() {
               )}
             </div>
             {discount > 0 && <p className="mt-2 text-xs text-muted-foreground">{t('The patient sees one discount of {amount}. Behind it, each line carries its share in proportion to its amount.', { amount: formatINR(discount) })}</p>}
+            {approvalNeeded && (
+              <p className={`mt-2 rounded-md border p-2 text-sm ${isSuperAdmin ? 'border-border bg-muted/40 text-muted-foreground' : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200'}`}>
+                {isSuperAdmin
+                  ? t('This discount is over the limit ({amount} or {percent}%). As Super Admin, it is approved when you save.', { amount: formatINR(limits.amount), percent: limits.percent })
+                  : t('This discount is over the limit ({amount} or {percent}%), so the Super Admin has to approve it. The bill is saved and the Super Admin is told, but it cannot be paid until it is approved.', { amount: formatINR(limits.amount), percent: limits.percent })}
+              </p>
+            )}
           </div>
 
           <div className="space-y-1 text-right">

@@ -11,6 +11,7 @@ import { PageGuard } from '@/components/page-guard';
 import { brandingUrls, displayName, hexToHslTriplet } from '@/lib/branding';
 import { AuthProvider } from '@/context/AuthContext';
 import { AppMenu } from '@/components/app-menu';
+import { NotificationBell } from '@/components/notification-bell';
 import { LanguageProvider } from '@/components/language-provider';
 import { LanguageToggle } from '@/components/language-toggle';
 
@@ -74,6 +75,7 @@ export default async function RootLayout({
               </Link>
               <div className="flex flex-1 items-center justify-end gap-2">
                 <LanguageToggle />
+                <NotificationBell />
                 <AppMenu />
               </div>
             </div>

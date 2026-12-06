@@ -1,6 +1,6 @@
 import 'server-only';
 import { unstable_cache } from 'next/cache';
-import { DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
+import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import type { Responsibilities } from '@/config/responsibilities';
 import type { PageAccess } from '@/config/permissions';
 
@@ -24,7 +24,7 @@ async function loadHospitalProfile(): Promise<HospitalProfile> {
       cache: 'no-store', // cached by unstable_cache above
     });
     if (!response.ok) return DEFAULT_PROFILE; // e.g. the migration hasn't been run yet
-    const [row] = (await response.json()) as Array<Record<string, string | null> & { disabled_modules?: string[] | null; responsibilities?: Responsibilities | null; page_access?: PageAccess | null }>;
+    const [row] = (await response.json()) as Array<Record<string, string | null> & { disabled_modules?: string[] | null; responsibilities?: Responsibilities | null; page_access?: PageAccess | null; discount_limit_amount?: number | string | null; discount_limit_percent?: number | string | null }>;
     if (!row) return DEFAULT_PROFILE;
     return {
       name: row.name || DEFAULT_PROFILE.name,
@@ -41,6 +41,8 @@ async function loadHospitalProfile(): Promise<HospitalProfile> {
       disabledModules: row.disabled_modules ?? [],
       responsibilities: row.responsibilities ?? {},
       pageAccess: row.page_access ?? {},
+      discountLimitAmount: row.discount_limit_amount != null ? Number(row.discount_limit_amount) : DEFAULT_DISCOUNT_LIMITS.amount,
+      discountLimitPercent: row.discount_limit_percent != null ? Number(row.discount_limit_percent) : DEFAULT_DISCOUNT_LIMITS.percent,
     };
   } catch {
     return DEFAULT_PROFILE;

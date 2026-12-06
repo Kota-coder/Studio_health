@@ -184,6 +184,28 @@ database enforces the same rules with row level security.
   (`items[].discountAmount`) and its total after it. So reports and **referral fees**, which work
   from each line's total, see what was really charged. The printed bill and receipt show the
   subtotal, the discount (with its % and reason), each line's share, the total and "You saved".
+- **Discount approval:** a discount above **₹10,000 or 20% of the bill** (change the limits under
+  Setup → Hospital Profile → Discount approval) needs the **Super Admin's approval**. The bill is saved
+  and the Super Admin is told straight away (bell, and the Approvals tile on their dashboard), but it
+  cannot be marked paid until it is approved; the database enforces it. The Super Admin sees them under
+  **Money → Approvals** with each line's share, and can **Approve** or **Reject** with a note (a reason is
+  required when rejecting). Rejecting puts the bill back to its full price. The person who made the bill
+  is told the outcome. A Super Admin's own large discount is approved when they save it, and
+  raising an approved discount asks again.
+- **Notifications:** the bell in the header shows what concerns you, with a count of unread ones; it
+  checks about once a minute while the app is open (and when you return to it) and shows a short
+  message when something new arrives. Clicking one opens the page it is about. They are created by the
+  database itself, so they happen whichever way the record was made, and never stop the action or tell
+  the person who did it:
+  *a new bill* → whoever takes payment (the Billing & Payments team, or the pharmacy for pharmacy
+  bills); *a discount to approve* → the Super Admins, and its outcome → the person who made the bill;
+  *a payment made by the hospital* → Accounts, Admin and the Super Admin, and the staff member paid
+  (salary or doctor's fee); *a patient admitted* → the attending doctor and nurse, the assigned staff
+  and the department's team; *staff newly assigned to a patient* → them; *a lab request* → the
+  technician it was sent to, or all lab technicians (urgent ones say so), and its result → the doctor
+  who asked; *a pharmacy order* → the pharmacists, and its dispensing → whoever sent it. Records dated
+  more than a day or two back (sample data, imports) do not notify. Messages are in English. Read ones
+  are cleared after 90 days.
 - **Printing bills:** every bill prints on the hospital's letterhead (Print / Save as PDF) with its
   items, total in words, payment method and who received it. Once paid it prints as a **Payment
   Receipt**; saving a bill as Paid opens the receipt straight away. Print buttons are on the bill,

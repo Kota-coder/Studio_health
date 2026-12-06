@@ -75,6 +75,11 @@ export default function BillPrint() {
           <Button onClick={() => window.print()}><Printer className="mr-2 h-4 w-4" /> {t('Print / Save as PDF')}</Button>
         </div>
       </div>
+      {bill.discountStatus === 'Pending' && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200 print:hidden">
+          The discount on this bill is waiting for the Super Admin&apos;s approval. It cannot be paid until it is approved.
+        </p>
+      )}
       {!paid && !cancelled && (
         <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200 print:hidden">
           {pharmacy
