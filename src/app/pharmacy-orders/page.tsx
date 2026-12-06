@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from '@/components/app-link';
 import { formatDistanceToNowStrict, parseISO } from 'date-fns';
-import { ClipboardList, IndianRupee, PackageCheck, X } from 'lucide-react';
+import { ClipboardList, IndianRupee, PackageCheck, Printer, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -78,7 +78,8 @@ export default function PharmacyOrdersPage() {
 
   const term = search.trim().toLowerCase();
   const list = (view === 'waiting' ? waiting : done ?? [])
-    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || patientDisplayId(o.patientId).includes(term));
+    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || patientDisplayId(o.patientId).includes(term)
+      || (o.bill?.code ?? '').toLowerCase().includes(term));
 
   return (
     <PageBody>
@@ -97,7 +98,7 @@ export default function PharmacyOrdersPage() {
         <RefreshStamp loadedAt={loadedAt} onRefresh={refresh} isRefreshing={isRefreshing} className="justify-end" />
       </div>
 
-      <Input placeholder={t('Search by patient name or number…')} value={search} onChange={e => setSearch(e.target.value)} aria-label={t('Search')} />
+      <Input placeholder={t('Search by patient name, number or billing code…')} value={search} onChange={e => setSearch(e.target.value)} aria-label={t('Search')} />
 
       <Card>
         <CardContent className="p-0">
@@ -131,7 +132,7 @@ export default function PharmacyOrdersPage() {
                     )}
                     {order.bill && (
                       <p className={cn('text-xs font-medium', order.bill.status === 'Paid' ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400')}>
-                        {t('Bill {id}', { id: order.bill.id })} · {formatINR(order.bill.amount)} · {t(order.bill.status)}
+                        <span className="font-mono">{order.bill.code ?? order.bill.id}</span> · {formatINR(order.bill.amount)} · {t(order.bill.status)}
                       </p>
                     )}
                   </div>
@@ -141,6 +142,11 @@ export default function PharmacyOrdersPage() {
                     )}
                     {view === 'waiting' && (canSendToPharmacy || canProcessPharmacy) && (
                       <Button size="sm" variant="ghost" onClick={() => cancel(order)} aria-label={t('Cancel order')}><X className="h-4 w-4" /></Button>
+                    )}
+                    {view === 'done' && order.bill && (
+                      <Button size="sm" variant="outline" asChild>
+                        <Link href={`/billing/print?billId=${order.bill.id}`}><Printer className="mr-2 h-4 w-4" /> {t('Print receipt')}</Link>
+                      </Button>
                     )}
                     {view === 'done' && canBill && order.bill && order.bill.status !== 'Paid' && order.bill.status !== 'Cancelled' && (
                       <Button size="sm" asChild>

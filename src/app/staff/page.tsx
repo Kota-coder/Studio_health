@@ -62,7 +62,7 @@ export default function StaffPage() {
     <PageBody>
       <PageHeader icon={Users} title={t('Staff')} description={t('Everyone who can log in. New staff are emailed an invite to set their password.')}
         actions={<>
-          <CsvImport what={t('staff members')} importRows={importRows}
+          <CsvImport what={t('staff members')} templateFile="staff-template.csv" importRows={importRows}
             columns={[
               { name: 'Name', required: true },
               { name: 'PhoneNumber', required: true, hint: '10 digits' },

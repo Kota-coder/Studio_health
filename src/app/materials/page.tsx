@@ -58,7 +58,7 @@ export default function MaterialsPage() {
     <PageBody>
       <PageHeader icon={Package} title={t('Materials')} description={t('Consumables and supplies used on wards and in procedures. Stock on hand is under Inventory.')}
         actions={<>
-          <CsvImport what={t('materials')} importRows={importRows}
+          <CsvImport what={t('materials')} templateFile="materials-template.csv" importRows={importRows}
             columns={[
               { name: 'Name', required: true },
               { name: 'UnitOfMeasure', required: true, hint: 'e.g. pack, box, each' },

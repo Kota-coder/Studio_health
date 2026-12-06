@@ -9,6 +9,7 @@ import { useFormat, useT } from '@/components/language-provider';
 import { abnormalValues } from '@/components/patient/results-trend';
 import { patients as patientsRepo } from '@/lib/data';
 import { formatINR, parseStoredDate } from '@/lib/format';
+import { billCategoryLabel } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill } from '@/types/billing';
 import type { AuditLogEntry, Patient } from '@/types/patient';
@@ -82,9 +83,9 @@ export function PatientTimeline({ patient, requests, orders, bills }: {
       }
     }
     for (const bill of bills) {
-      list.push({ at: bill.createdAt, kind: 'bills', by: bill.processedByStaffName ?? undefined, title: t('Bill {id}', { id: bill.id }) + ` · ${formatINR(bill.totalAmount)}`, detail: `${t(bill.billType || 'Treatment')} · ${t(bill.paymentStatus)}` });
+      list.push({ at: bill.createdAt, kind: 'bills', by: bill.processedByStaffName ?? undefined, title: t('Bill {id}', { id: bill.billingCode ?? bill.id }) + ` · ${formatINR(bill.totalAmount)}`, detail: `${t(billCategoryLabel(bill.billCategory))} · ${t(bill.paymentStatus)}` });
       const paid = bill.paymentStatus === 'Paid' ? iso(bill.paymentDate) : null;
-      if (paid) list.push({ at: paid, kind: 'bills', title: t('Paid: bill {id}', { id: bill.id }), detail: `${formatINR(bill.totalAmount)}${bill.paymentMethod ? ` · ${bill.paymentMethod}` : ''}` });
+      if (paid) list.push({ at: paid, kind: 'bills', title: t('Paid: bill {id}', { id: bill.billingCode ?? bill.id }), detail: `${formatINR(bill.totalAmount)}${bill.paymentMethod ? ` · ${bill.paymentMethod}` : ''}` });
     }
     for (const entry of audit ?? []) {
       if (SHOWN_ELSEWHERE.has(entry.actionType)) continue;

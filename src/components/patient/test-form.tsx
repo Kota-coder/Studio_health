@@ -15,6 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { bills as billsRepo, patients as patientsRepo, testRequests } from '@/lib/data';
 import { formatINR, toDMY } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
+import { sellingPriceOf } from '@/lib/pricing';
 import { normalRange, parametersFor, rangeFlag } from '@/lib/test-templates';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 import type { Patient, TestFieldData } from '@/types/patient';
@@ -84,10 +85,11 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
       let billNote: string | undefined;
       if (request) {
         await testRequests.complete(request.id, saved.id, by.id);
-        const price = catalog?.find(test => test.id === testTypeId)?.defaultPrice ?? 0;
+        const priced = catalog?.find(test => test.id === testTypeId);
+        const price = priced ? sellingPriceOf(priced) : 0;
         if (isOn('billing') && price > 0) {
-          const bill = await billsRepo.createForTest(patient, saved, price);
-          billNote = `Bill ${bill.id} for ${formatINR(price)} is waiting for payment.`;
+          const bill = await billsRepo.createForTest(patient, saved, priced);
+          billNote = `Bill ${bill.billingCode ?? bill.id} for ${formatINR(price)} is waiting for payment.`;
         }
       }
       await onSaved();
@@ -110,7 +112,7 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
           <SelectContent>
             {request && !catalog?.some(test => test.id === request.testTypeId) && <SelectItem value={request.testTypeId}>{request.testTypeName}</SelectItem>}
             {(catalog ?? []).map(test => (
-              <SelectItem key={test.id} value={test.id}>{test.name}{test.defaultPrice ? ` (${formatINR(test.defaultPrice)})` : ''}</SelectItem>
+              <SelectItem key={test.id} value={test.id}>{test.name}{sellingPriceOf(test) ? ` (${formatINR(sellingPriceOf(test))})` : ''}</SelectItem>
             ))}
           </SelectContent>
         </Select>

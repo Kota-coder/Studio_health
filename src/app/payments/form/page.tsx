@@ -46,7 +46,8 @@ interface Lists {
   feeCases?: Patient[];
 }
 type ListKey = keyof Lists;
-interface CatalogItem { id: string; name: string; listPrice?: number }
+// costPrice: what the vendor charges (pharmacy items), which is what a purchase is entered at.
+interface CatalogItem { id: string; name: string; listPrice?: number; costPrice?: number | null }
 
 const LOADERS: Record<ListKey, (includeIds: number[]) => Promise<Lists[ListKey]>> = {
   doctors: () => referringDoctorsRepo.list(),
@@ -236,7 +237,7 @@ export default function PaymentFormPage() {
 
   const chooseLineItem = (index: number, itemId: string) => {
     const item = catalog.find(c => c.id === itemId);
-    updateLine(index, { itemId, name: item?.name || '', listPriceSnapshot: item?.listPrice, unitPriceAtPurchase: item?.listPrice });
+    updateLine(index, { itemId, name: item?.name || '', listPriceSnapshot: item?.listPrice, unitPriceAtPurchase: item?.costPrice ?? item?.listPrice });
   };
 
   const invalid = (title: string, description?: string) => toast({ title, description, variant: 'destructive' });
@@ -515,7 +516,7 @@ export default function PaymentFormPage() {
                       <Select value={line.itemId} onValueChange={value => chooseLineItem(index, value)}>
                         <SelectTrigger id={`item-${index}`}><SelectValue placeholder={line.name || 'Select item'} /></SelectTrigger>
                         <SelectContent>
-                          {catalog.map(item => <SelectItem key={item.id} value={item.id}>{item.name} (list: {formatINR(item.listPrice)})</SelectItem>)}
+                          {catalog.map(item => <SelectItem key={item.id} value={item.id}>{item.name} ({item.costPrice != null ? `cost: ${formatINR(item.costPrice)}` : `list: ${formatINR(item.listPrice)}`})</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>

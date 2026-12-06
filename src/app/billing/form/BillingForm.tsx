@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from '@/components/app-link';
-import { CreditCard, History, Pill, PlusCircle, Printer, Save, Stethoscope, Trash2, X } from 'lucide-react';
+import { CreditCard, History, Microscope, Pill, PlusCircle, Printer, Save, ScanLine, Stethoscope, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -26,21 +26,29 @@ import { usePaymentMethods } from '@/hooks/use-payment-methods';
 import { compressImageFiles } from '@/lib/images';
 import { uploadNewImages } from '@/lib/storage';
 import { formatQty } from '@/lib/inventory';
-import { bills as billsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, type BillFields } from '@/lib/data';
+import { bills as billsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, testCatalog, type BillFields } from '@/lib/data';
 import { formatDate, formatINR, parseStoredDate, patientDisplayId, toDMY } from '@/lib/format';
+import { billCategoryLabel, categoryForService, sellingPriceOf } from '@/lib/pricing';
 import { methodChoices } from '@/types/paymentMethod';
 import type { Patient } from '@/types/patient';
-import type { AuditLogEntry, BillItem, BillType, PaymentMethod, PaymentStatus } from '@/types/billing';
+import type { AuditLogEntry, BillCategory, BillItem, BillType, PaymentMethod, PaymentStatus } from '@/types/billing';
+import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 import type { Medication } from '@/types/medication';
 import type { StaffMember } from '@/types/staff';
 
 const PAYMENT_STATUSES: PaymentStatus[] = ['Paid', 'Unpaid', 'Partially Paid', 'Cancelled'];
-const BILL_TYPES: { value: BillType; label: string; icon: React.ElementType }[] = [
+// The kinds of bill to choose from. Each has its own billing code (PHA, LAB, RAD, TRT); all but
+// the pharmacy's are "Treatment" bills underneath.
+const BILL_KINDS: { value: BillCategory; label: string; icon: React.ElementType }[] = [
   { value: 'Pharmacy', label: 'Pharmacy Bill', icon: Pill },
   { value: 'Treatment', label: 'Treatment / Consultation Bill', icon: Stethoscope },
+  { value: 'Lab', label: 'Lab Test Bill', icon: Microscope },
+  { value: 'Radiology', label: 'Radiology Bill', icon: ScanLine },
 ];
 
-const newItem = (): BillItem => ({ id: `${Date.now()}${Math.random()}`, description: '', quantity: 1, unitPrice: 0, originalUnitPrice: 0, total: 0 });
+// A bill item as edited; priceFor is the pharmacy or price-list item its price was filled from.
+type FormItem = BillItem & { priceFor?: string };
+const newItem = (): FormItem => ({ id: `${Date.now()}${Math.random()}`, description: '', quantity: 1, unitPrice: 0, originalUnitPrice: 0, total: 0 });
 
 // New bill (?patientId= preselects the patient) or edit an existing one (?billId=).
 export default function BillingForm() {
@@ -59,7 +67,11 @@ export default function BillingForm() {
   const canAssignProcessor = currentUser.role === 'Super Admin';
 
   const [billType, setBillType] = useState<BillType>('');
+  const [billCategory, setBillCategory] = useState<BillCategory>('Treatment'); // Pharmacy bills are always Pharmacy
+  const [billingCode, setBillingCode] = useState('');
   const [isBillTypeSelected, setIsBillTypeSelected] = useState(false);
+  // Treatment, lab and radiology bills: the tests and procedures with their selling prices.
+  const [priceList, setPriceList] = useState<MedicalTestCatalogItem[]>([]);
   // Pharmacy bills: the items the pharmacy sells, and their stock (Inventory).
   const [pharmacyItems, setPharmacyItems] = useState<Medication[]>([]);
   const [stockById, setStockById] = useState<Record<string, number>>({});
@@ -68,7 +80,7 @@ export default function BillingForm() {
   const [selectedPatientId, setSelectedPatientId] = useState(patientIdFromQuery && !isEditMode ? String(parseInt(patientIdFromQuery, 10)) : '');
   const [billDate, setBillDate] = useState(toDMY(new Date()));
   const [paymentDate, setPaymentDate] = useState('');
-  const [billItems, setBillItems] = useState<BillItem[]>([newItem()]);
+  const [billItems, setBillItems] = useState<FormItem[]>([newItem()]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus | ''>('');
   // Who processed the bill: the person creating it, unless the Super Admin picks someone else.
@@ -100,6 +112,8 @@ export default function BillingForm() {
           return;
         }
         setBillType(bill.billType || 'Treatment');
+        setBillCategory(bill.billCategory && bill.billCategory !== 'Pharmacy' ? bill.billCategory : 'Treatment');
+        setBillingCode(bill.billingCode ?? '');
         setIsBillTypeSelected(true);
         setSelectedPatientId(String(bill.patientId));
         setPaymentMethod(bill.paymentMethod);
@@ -128,6 +142,11 @@ export default function BillingForm() {
   }, [billIdToEdit, canAssignProcessor, router, toast, t]);
 
   useEffect(() => {
+    if (billType !== 'Treatment' || !isOn('medicalTests')) return;
+    testCatalog.list().then(setPriceList).catch(error => console.error('Could not load the price list', error));
+  }, [billType, isOn]);
+
+  useEffect(() => {
     if (billType !== 'Pharmacy' || !isOn('medications')) return;
     medicationsRepo.list().then(setPharmacyItems).catch(error => console.error('Could not load pharmacy items', error));
     if (isOn('inventory')) {
@@ -148,17 +167,35 @@ export default function BillingForm() {
     return key ? pharmacyItems.find(m => m.name.trim().toLowerCase() === key) : undefined;
   };
 
+  const priceItemNamed = (name: string) => {
+    const key = name.trim().toLowerCase();
+    return key ? priceList.find(test => test.name.trim().toLowerCase() === key) : undefined;
+  };
+
   const handleItemChange = (index: number, field: 'description' | 'quantity' | 'unitPrice', value: string) => {
     const item = { ...billItems[index] };
     if (field === 'description') {
       item.description = value;
       if (billType === 'Pharmacy') {
-        // Picking a pharmacy item links it (for stock) and fills in its price.
+        // Picking a pharmacy item links it (for stock) and charges its selling price, keeping
+        // the list price so the discount shows.
         const match = pharmacyItemNamed(value);
         item.medicationId = match?.id;
-        if (match && (!item.unitPrice || item.unitPrice === item.originalUnitPrice)) {
-          item.unitPrice = match.listPrice;
+        item.drugSchedule = match?.drugSchedule ?? undefined;
+        if (match && item.priceFor !== match.id) {
+          item.priceFor = match.id;
+          item.unitPrice = sellingPriceOf(match);
           item.originalUnitPrice = match.listPrice;
+        }
+      } else {
+        // Picking a test or procedure from the price list fills in its prices and, for lab and
+        // radiology, suggests the matching billing code kind.
+        const match = priceItemNamed(value);
+        if (match && item.priceFor !== match.id) {
+          item.priceFor = match.id;
+          item.unitPrice = sellingPriceOf(match);
+          item.originalUnitPrice = match.defaultPrice ?? item.unitPrice;
+          if (billCategory === 'Treatment' && billItems.length === 1) setBillCategory(categoryForService(match.serviceType));
         }
       }
     } else {
@@ -205,9 +242,11 @@ export default function BillingForm() {
         patientName: `${patient.firstName} ${patient.lastName}`,
         billDate,
         billType,
-        items: billItems.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, medicationId }) => ({
+        billCategory: billType === 'Pharmacy' ? 'Pharmacy' : billCategory,
+        items: billItems.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, medicationId, drugSchedule }) => ({
           id, description, quantity, unitPrice, originalUnitPrice, total,
           ...(billType === 'Pharmacy' && medicationId ? { medicationId } : {}),
+          ...(billType === 'Pharmacy' && drugSchedule ? { drugSchedule } : {}),
         })),
         totalAmount: grandTotal,
         paymentMethod,
@@ -230,7 +269,7 @@ export default function BillingForm() {
         router.push(justPaid ? `/billing/print?billId=${billIdToEdit}` : '/billing');
       } else {
         const created = await billsRepo.create(billData, `Bill created with status ${paymentStatus}.${paymentStatus === 'Paid' ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`);
-        toast({ title: 'Bill saved', description: created.id });
+        toast({ title: 'Bill saved', description: created.billingCode ? `${created.billingCode} (${created.id})` : created.id });
         router.push(paymentStatus === 'Paid' ? `/billing/print?billId=${created.id}` : '/billing');
       }
     } catch (e) {
@@ -257,9 +296,10 @@ export default function BillingForm() {
         <PageHeader icon={CreditCard} title={t('New Bill')} description={t('Choose the bill type')} back={{ href: '/billing' }} />
         <Card>
           <CardContent className="pt-6">
-            <RadioGroup value={billType} onValueChange={(value: BillType) => setBillType(value)}>
+            <RadioGroup value={billType === 'Pharmacy' ? 'Pharmacy' : billType ? billCategory : ''}
+              onValueChange={(value: BillCategory) => { setBillType(value === 'Pharmacy' ? 'Pharmacy' : 'Treatment'); setBillCategory(value === 'Pharmacy' ? 'Treatment' : value); }}>
               {/* With Pharmacy Orders on, pharmacy bills are the pharmacy's (the database enforces it too). */}
-              {BILL_TYPES.filter(type => type.value !== 'Pharmacy' || canProcessPharmacy).map(({ value, label, icon: Icon }) => (
+              {BILL_KINDS.filter(kind => kind.value !== 'Pharmacy' || canProcessPharmacy).map(({ value, label, icon: Icon }) => (
                 <Label key={value} htmlFor={`billType-${value}`}
                   className="flex cursor-pointer items-center space-x-3 rounded-md border p-4 hover:bg-muted/50 has-[:checked]:border-primary has-[:checked]:bg-primary/10">
                   <RadioGroupItem value={value} id={`billType-${value}`} className="h-5 w-5" />
@@ -279,13 +319,13 @@ export default function BillingForm() {
   }
 
   const isPharmacy = billType === 'Pharmacy';
-  const typeLabel = BILL_TYPES.find(b => b.value === billType)?.label;
+  const typeLabel = BILL_KINDS.find(b => b.value === (isPharmacy ? 'Pharmacy' : billCategory))?.label;
 
   return (
     <PageBody width="narrow">
       <PageHeader icon={CreditCard} back={{ href: '/billing' }}
         title={isEditMode ? `${t('Edit Bill')} ${billIdToEdit}` : t('New Bill')}
-        description={typeLabel ? t(typeLabel) : undefined}
+        description={[typeLabel && t(typeLabel), billingCode && `${t('Billing code')}: ${billingCode}`].filter(Boolean).join(' · ') || undefined}
         actions={isEditMode && (
           <Button variant="outline" size="sm" asChild>
             <Link href={`/billing/print?billId=${billIdToEdit}`}><Printer className="mr-2 h-4 w-4" /> {paymentStatus === 'Paid' ? t('Print Receipt') : t('Print Bill')}</Link>
@@ -294,6 +334,18 @@ export default function BillingForm() {
 
       <Card>
         <CardContent className="grid gap-6 pt-6">
+          {!isPharmacy && (
+            <div>
+              <Label htmlFor="billCategory">{t('Kind of bill')}</Label>
+              <Select value={billCategory} onValueChange={value => setBillCategory(value as BillCategory)}>
+                <SelectTrigger id="billCategory"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {BILL_KINDS.filter(k => k.value !== 'Pharmacy').map(k => <SelectItem key={k.value} value={k.value}>{t(billCategoryLabel(k.value))}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">{isEditMode ? t('The billing code of an existing bill does not change.') : t('Sets the bill\'s billing code: LAB for lab tests, RAD for radiology, TRT for treatment and consultation.')}</p>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <Label htmlFor="patient">Patient *</Label>
@@ -316,9 +368,13 @@ export default function BillingForm() {
 
           <Card className="bg-muted/50 p-4">
             <CardTitle className="mb-3 text-lg">{isPharmacy ? t('Pharmacy Items') : t('Services / Treatments')}</CardTitle>
-            {isPharmacy && (
+            {isPharmacy ? (
               <datalist id="pharmacyItemNames">
-                {pharmacyItems.map(m => <option key={m.id} value={m.name}>{`${formatINR(m.listPrice)}${m.unitOfMeasure ? ` / ${m.unitOfMeasure}` : ''}`}</option>)}
+                {pharmacyItems.map(m => <option key={m.id} value={m.name}>{`${formatINR(sellingPriceOf(m))}${m.unitOfMeasure ? ` / ${m.unitOfMeasure}` : ''}${m.drugSchedule ? ` · ${m.drugSchedule}` : ''}`}</option>)}
+              </datalist>
+            ) : (
+              <datalist id="priceListNames">
+                {priceList.map(test => <option key={test.id} value={test.name}>{formatINR(sellingPriceOf(test))}</option>)}
               </datalist>
             )}
             {billItems.map((item, index) => {
@@ -331,9 +387,12 @@ export default function BillingForm() {
                   <div className="col-span-4 sm:col-span-1">
                     <Label htmlFor={`itemDesc-${index}`}>Description *</Label>
                     <Input id={`itemDesc-${index}`} value={item.description} onChange={e => handleItemChange(index, 'description', e.target.value)}
-                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : 'Service / item name'}
-                      list={isPharmacy && pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined} autoComplete="off" />
+                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : priceList.length > 0 ? t('Service name (pick from the price list)') : 'Service / item name'}
+                      list={isPharmacy ? (pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined) : (priceList.length > 0 ? 'priceListNames' : undefined)} autoComplete="off" />
                     {linked === null && <p className="mt-1 text-xs text-muted-foreground">Not a pharmacy item, so stock won&apos;t change.</p>}
+                    {isPharmacy && item.drugSchedule && item.drugSchedule !== 'OTC' && (
+                      <p className="mt-1 text-xs text-muted-foreground">{t('Schedule {s}', { s: item.drugSchedule })}</p>
+                    )}
                     {linked && onHand !== undefined && (
                       <p className={`mt-1 text-xs ${onHand < item.quantity ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
                         In stock: {formatQty(onHand)}{linked.unitOfMeasure ? ` ${linked.unitOfMeasure}` : ''}{onHand < item.quantity ? ' (not enough)' : ''}
@@ -348,9 +407,9 @@ export default function BillingForm() {
                   <div>
                     <Label htmlFor={`itemPrice-${index}`} className="block">
                       Unit price *
-                      {isPharmacy && !!item.originalUnitPrice && (
+                      {!!item.originalUnitPrice && (
                         <span className="ml-1 text-xs text-muted-foreground">
-                          {item.originalUnitPrice !== item.unitPrice ? `(${formatINR(item.originalUnitPrice)})` : '(list)'}
+                          {item.originalUnitPrice !== item.unitPrice ? `(${t('list')} ${formatINR(item.originalUnitPrice)})` : `(${t('list')})`}
                         </span>
                       )}
                     </Label>

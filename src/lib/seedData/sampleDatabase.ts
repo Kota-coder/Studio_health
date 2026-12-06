@@ -12,6 +12,8 @@ import { billedProcedures, referralLines, referralTotal } from '@/lib/referralFe
 import type { Bill, BillItem, PaymentMethod, PaymentStatus } from '@/types/billing';
 import type { CareNote, PatientCondition, PatientAdmissionCondition, TestEntry, TestFieldData } from '@/types/patient';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
+import type { DrugSchedule } from '@/types/medication';
+import { categoryForService, sellingPriceOf } from '@/lib/pricing';
 import type { Payment } from '@/types/payment';
 import type { ShiftType, StaffShift } from '@/types/duty';
 import { SEED_PATIENTS } from './patients';
@@ -66,6 +68,7 @@ const dmy = (date: Date) =>
   `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}/${date.getFullYear()}`;
 // What the pharmacy pays its supplier: 70% of the price it charges patients.
 const purchaseCost = (listPrice: number) => Math.round(listPrice * 70) / 100;
+const SAMPLE_SCHEDULES: Record<string, DrugSchedule> = { Aspirin: 'OTC', Warfarin: 'H1', Digoxin: 'H1' };
 const ymd = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const daysAgo = (days: number, hour = 10) => {
   const date = new Date(Date.now() - days * DAY);
@@ -112,26 +115,28 @@ const SAMPLE_VENDORS = [
 ];
 // Names matching the built-in test forms (ECG, Blood Panel, X-Ray) get their result fields.
 // Tests without fields use the built-in result template for their name (ECG, X-Ray).
+// defaultPrice is the list price, sellingPrice what is charged after the discount; tests
+// usually have no cost price. serviceType decides the bill's billing code (LAB, RAD, TRT).
 const SAMPLE_TESTS: Array<Omit<MedicalTestCatalogItem, 'id' | 'description'>> = [
-  { name: 'ECG', category: 'Cardiology', defaultPrice: 300 },
-  { name: 'Blood Panel', category: 'Blood Work', defaultPrice: 650, fields: [
+  { name: 'ECG', category: 'Cardiology', serviceType: 'Procedure', defaultPrice: 300 },
+  { name: 'Blood Panel', category: 'Blood Work', serviceType: 'Lab Test', defaultPrice: 650, sellingPrice: 600, fields: [
     { id: 'hemoglobin', label: 'Hemoglobin', type: 'number', unit: 'g/dL', low: 12, high: 17, required: true },
     { id: 'wbc_count', label: 'WBC Count', type: 'number', unit: 'x10^9/L', low: 4, high: 11 },
     { id: 'platelets', label: 'Platelets', type: 'number', unit: 'x10^9/L', low: 150, high: 400 },
     { id: 'rbc_count', label: 'RBC Count', type: 'number', unit: 'x10^12/L', low: 4.2, high: 5.9 },
   ] },
-  { name: 'X-Ray', category: 'Imaging', defaultPrice: 500 },
-  { name: '2D Echo', category: 'Cardiology', defaultPrice: 1800, fields: [
+  { name: 'X-Ray', category: 'Imaging', serviceType: 'Radiology', defaultPrice: 500, sellingPrice: 450 },
+  { name: '2D Echo', category: 'Cardiology', serviceType: 'Radiology', defaultPrice: 1800, sellingPrice: 1700, fields: [
     { id: 'ejection_fraction', label: 'Ejection Fraction', type: 'number', unit: '%', low: 55, high: 70, required: true },
     { id: 'valves', label: 'Valves', type: 'choice', options: ['Normal', 'Mild regurgitation', 'Moderate regurgitation', 'Severe regurgitation'] },
     { id: 'impression', label: 'Impression', type: 'textarea' },
   ] },
-  { name: 'TMT (Treadmill Test)', category: 'Cardiology', defaultPrice: 2200, fields: [
+  { name: 'TMT (Treadmill Test)', category: 'Cardiology', serviceType: 'Procedure', defaultPrice: 2200, sellingPrice: 2000, fields: [
     { id: 'result', label: 'Result', type: 'choice', options: ['Negative', 'Positive', 'Inconclusive'], required: true },
     { id: 'max_heart_rate', label: 'Max Heart Rate', type: 'number', unit: 'bpm' },
     { id: 'duration_min', label: 'Exercise Duration', type: 'number', unit: 'min' },
   ] },
-  { name: 'Lipid Profile', category: 'Blood Work', defaultPrice: 550, fields: [
+  { name: 'Lipid Profile', category: 'Blood Work', serviceType: 'Lab Test', defaultPrice: 550, sellingPrice: 500, fields: [
     { id: 'total_cholesterol', label: 'Total Cholesterol', type: 'number', unit: 'mg/dL', high: 200, required: true },
     { id: 'ldl', label: 'LDL', type: 'number', unit: 'mg/dL', high: 100 },
     { id: 'hdl', label: 'HDL', type: 'number', unit: 'mg/dL', low: 40 },
@@ -214,8 +219,12 @@ export async function loadSampleDataIntoDatabase(
   );
   summary.referringDoctors = createdDoctors.length;
   const createdMedications = await medications.createMany(
-    SEED_MEDICATIONS.map(({ id: _id, ...medication }) => ({
+    SEED_MEDICATIONS.map(({ id: _id, ...medication }, i) => ({
       ...medication,
+      // cost (the vendor's price), list (quoted) and selling price (after a 5% discount on some)
+      costPrice: purchaseCost(medication.listPrice),
+      sellingPrice: i % 3 === 1 ? null : Math.round(medication.listPrice * 95) / 100,
+      drugSchedule: SAMPLE_SCHEDULES[medication.name] ?? 'H',
       additionalNotes: `${medication.additionalNotes ?? ''} ${MEDICATION_MARK}`.trim(),
       reorderLevel: 10,
     })),
@@ -225,7 +234,7 @@ export async function loadSampleDataIntoDatabase(
   summary.materials = createdMaterials.length;
   const createdVendors = await vendors.createMany(SAMPLE_VENDORS.map(v => ({ ...v, notes: SAMPLE_MARK })));
   summary.vendors = createdVendors.length;
-  const createdTests = await testCatalog.createMany(SAMPLE_TESTS.map(t => ({ ...t, fields: t.fields ?? [], description: SAMPLE_MARK })));
+  const createdTests = await testCatalog.createMany(SAMPLE_TESTS.map(t => ({ costPrice: null, sellingPrice: null, ...t, fields: t.fields ?? [], description: SAMPLE_MARK })));
   summary.testCatalog = createdTests.length;
 
   // Stock on the shelves six months ago, so the Inventory page starts from real numbers.
@@ -380,18 +389,27 @@ export async function loadSampleDataIntoDatabase(
     for (let b = 0; b < random.int(2, 4); b++) {
       const when = daysAgo(Math.max(0, plan.visitDaysAgo - b * random.int(3, 20)), 15);
       const pharmacy = random.next() < 0.45;
+      // Some bills are just a lab test or a scan, which gives them a LAB or RAD billing code.
+      const labOnly = !pharmacy && random.next() < 0.3 ? random.pick(createdTests.filter(test => test.serviceType !== 'Procedure')) : undefined;
       const items: BillItem[] = pharmacy
         ? Array.from({ length: random.int(1, 3) }, (_, k) => {
             const med = random.pick(createdMedications);
             const quantity = random.int(1, 3);
-            return { id: `item-${k}`, description: med.name, quantity, unitPrice: med.listPrice, originalUnitPrice: med.listPrice, total: med.listPrice * quantity };
+            const price = sellingPriceOf(med);
+            return {
+              id: `item-${k}`, description: med.name, quantity, unitPrice: price, originalUnitPrice: med.listPrice, total: price * quantity,
+              ...(med.drugSchedule ? { drugSchedule: med.drugSchedule } : {}), medicationId: med.id,
+            };
           })
-        : [
+        : labOnly ? [(() => {
+            const price = sellingPriceOf(labOnly);
+            return { id: 'item-0', description: labOnly.name, quantity: 1, unitPrice: price, originalUnitPrice: labOnly.defaultPrice ?? price, total: price };
+          })()] : [
             { id: 'item-0', description: 'Consultation', quantity: 1, unitPrice: 800, originalUnitPrice: 800, total: 800 },
             ...(random.next() < 0.6 ? [(() => {
               const test = random.pick(createdTests);
-              const price = test.defaultPrice ?? 0;
-              return { id: 'item-1', description: test.name, quantity: 1, unitPrice: price, originalUnitPrice: price, total: price };
+              const price = sellingPriceOf(test);
+              return { id: 'item-1', description: test.name, quantity: 1, unitPrice: price, originalUnitPrice: test.defaultPrice ?? price, total: price };
             })()] : []),
             ...(random.next() < 0.45 ? [(() => {
               const [description, price] = random.pick([['Coronary Angiography', 18000], ['Holter Monitoring (24h)', 3500], ['Day-care Observation', 5000]] as const);
@@ -408,6 +426,7 @@ export async function loadSampleDataIntoDatabase(
         patientName: `${plan.fields.firstName} ${plan.fields.lastName}`,
         billDate: dmy(when),
         billType: pharmacy ? 'Pharmacy' : 'Treatment',
+        billCategory: pharmacy ? 'Pharmacy' : labOnly ? categoryForService(labOnly.serviceType) : 'Treatment',
         items,
         totalAmount: items.reduce((sum, item) => sum + item.total, 0),
         paymentMethod: status === 'Unpaid' ? '' : random.pick(PAYMENT_METHODS),

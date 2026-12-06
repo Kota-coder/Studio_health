@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from '@/components/app-link';
-import { CreditCard, Download, Eye, Pill, PlusCircle, Printer, Stethoscope, Trash2 } from 'lucide-react';
+import { CreditCard, Download, Eye, Microscope, Pill, PlusCircle, Printer, ScanLine, Search, Stethoscope, Trash2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -18,6 +19,7 @@ import { usePaymentMethods } from '@/hooks/use-payment-methods';
 import { bills as billsRepo, staff as staffRepo } from '@/lib/data';
 import { downloadCsv, csvFilename } from '@/lib/csv';
 import { DMY, formatDate, formatINR } from '@/lib/format';
+import { billCategoryLabel } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill, PaymentStatus } from '@/types/billing';
 import type { StaffMember } from '@/types/staff';
@@ -40,6 +42,7 @@ export default function BillingPage() {
   const { date } = useFormat();
   const { toast } = useToast();
   const methodOptions = usePaymentMethods();
+  const router = useRouter();
 
   const [bills, setBills] = useState<Bill[] | null>(null);
   const [isFiltering, setIsFiltering] = useState(false);
@@ -49,6 +52,24 @@ export default function BillingPage() {
   const [filterMethod, setFilterMethod] = useState('All');
   const [filterProcessedBy, setFilterProcessedBy] = useState('All');
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const [codeSearch, setCodeSearch] = useState('');
+  const [finding, setFinding] = useState(false);
+
+  // Finds a bill by its billing code (e.g. PHA-00012) whatever its date, and opens it.
+  const findByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!codeSearch.trim()) return;
+    setFinding(true);
+    try {
+      const bill = await billsRepo.findByCode(codeSearch);
+      if (bill) router.push(`/billing/form?billId=${bill.id}`);
+      else toast({ title: t('No bill with that code'), description: t('Check the code, e.g. PHA-00012, LAB-00003, RAD-00001 or TRT-00007.'), variant: 'destructive' });
+    } catch {
+      toast({ title: t('Could not look up the code'), variant: 'destructive' });
+    } finally {
+      setFinding(false);
+    }
+  };
 
   useEffect(() => { staffRepo.list().then(setStaffList).catch(() => setStaffList([])); }, []);
 
@@ -76,7 +97,7 @@ export default function BillingPage() {
   const filteredBills = useMemo(() => {
     const term = searchTerm.toLowerCase();
     return (bills ?? [])
-      .filter(bill => !term || bill.patientName.toLowerCase().includes(term) || bill.id.toLowerCase().includes(term))
+      .filter(bill => !term || bill.patientName.toLowerCase().includes(term) || bill.id.toLowerCase().includes(term) || (bill.billingCode ?? '').toLowerCase().includes(term))
       .sort(newestFirst);
   }, [bills, searchTerm]);
 
@@ -87,9 +108,9 @@ export default function BillingPage() {
     }
     const day = (value?: string) => (value ? formatDate(value, DMY) : '');
     downloadCsv([
-      ['Bill ID', 'Patient ID', 'Patient Name', 'Bill Date', 'Bill Type', 'Total Amount', 'Payment Method', 'Payment Status', 'Payment Date', 'Processed By', 'Notes', 'Created At'],
+      ['Billing Code', 'Bill ID', 'Patient ID', 'Patient Name', 'Bill Date', 'Bill Type', 'Bill Category', 'Total Amount', 'Payment Method', 'Payment Status', 'Payment Date', 'Processed By', 'Notes', 'Created At'],
       ...filteredBills.map(bill => [
-        bill.id, bill.patientId, bill.patientName, day(bill.billDate), bill.billType || 'N/A',
+        bill.billingCode || '', bill.id, bill.patientId, bill.patientName, day(bill.billDate), bill.billType || 'N/A', billCategoryLabel(bill.billCategory),
         bill.totalAmount.toFixed(2), bill.paymentMethod || 'N/A', bill.paymentStatus || 'N/A',
         bill.paymentStatus === 'Paid' ? day(bill.paymentDate) : '',
         bill.processedByStaffName || '', bill.notes || '', day(bill.createdAt),
@@ -126,10 +147,17 @@ export default function BillingPage() {
       <Card>
         <CardHeader><CardTitle className="text-lg">{t('Filters')}</CardTitle></CardHeader>
         <CardContent className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end">
+          <form onSubmit={findByCode} className="flex w-full items-end gap-2 rounded-md border bg-muted/30 p-3 sm:w-auto">
+            <div className="flex-1">
+              <Label htmlFor="findBillingCode">{t('Find a bill by billing code')}</Label>
+              <Input id="findBillingCode" placeholder="e.g., PHA-00012" value={codeSearch} onChange={e => setCodeSearch(e.target.value)} className="mt-1 font-mono uppercase" autoComplete="off" />
+            </div>
+            <Button type="submit" disabled={finding || !codeSearch.trim()}><Search className="mr-2 h-4 w-4" /> {t('Find')}</Button>
+          </form>
           <DateRangeFilter value={dateFilter} onChange={setDateFilter} idPrefix="billsDate" className="w-full sm:w-auto [&_button]:mt-1" />
           <div className="w-full sm:flex-grow">
-            <Label htmlFor="searchPatientName">Search by patient name or bill ID</Label>
-            <Input id="searchPatientName" placeholder="Patient name or bill ID..." value={searchTerm}
+            <Label htmlFor="searchPatientName">Search by patient name, bill ID or billing code</Label>
+            <Input id="searchPatientName" placeholder="Patient name, bill ID or code..." value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)} className="mt-1" />
           </div>
           <div className="w-full sm:w-auto sm:min-w-[200px]">
@@ -185,7 +213,8 @@ export default function BillingPage() {
             <Table className="[&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-4 sm:[&_th]:px-4">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Bill ID</TableHead>
+                  <TableHead>{t('Billing code')}</TableHead>
+                  <TableHead className="hidden lg:table-cell">Bill ID</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead className="hidden sm:table-cell">Type</TableHead>
                   <TableHead className="hidden md:table-cell">Bill date</TableHead>
@@ -200,12 +229,15 @@ export default function BillingPage() {
               <TableBody>
                 {filteredBills.map(bill => (
                   <TableRow key={bill.id}>
-                    <TableCell className="font-medium">{bill.id}</TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-sm font-semibold">{bill.billingCode ?? '—'}</TableCell>
+                    <TableCell className="hidden font-medium lg:table-cell">{bill.id}</TableCell>
                     <TableCell>{bill.patientName}</TableCell>
                     <TableCell className="hidden sm:table-cell">
-                      {bill.billType === 'Pharmacy' && <Pill className="mr-1 inline-block h-4 w-4 text-green-600" />}
-                      {bill.billType === 'Treatment' && <Stethoscope className="mr-1 inline-block h-4 w-4 text-blue-600" />}
-                      {bill.billType ? t(bill.billType) : '—'}
+                      {bill.billCategory === 'Pharmacy' && <Pill className="mr-1 inline-block h-4 w-4 text-green-600" />}
+                      {bill.billCategory === 'Lab' && <Microscope className="mr-1 inline-block h-4 w-4 text-purple-600" />}
+                      {bill.billCategory === 'Radiology' && <ScanLine className="mr-1 inline-block h-4 w-4 text-sky-600" />}
+                      {(bill.billCategory === 'Treatment' || (!bill.billCategory && bill.billType === 'Treatment')) && <Stethoscope className="mr-1 inline-block h-4 w-4 text-blue-600" />}
+                      {bill.billCategory ? t(billCategoryLabel(bill.billCategory)) : bill.billType ? t(bill.billType) : '—'}
                     </TableCell>
                     <TableCell className="hidden md:table-cell">{date(bill.billDate)}</TableCell>
                     <TableCell>

@@ -102,7 +102,7 @@ export default function LabPage() {
 
   const term = search.trim().toLowerCase();
   const shown = lists[view]
-    .filter(r => !term || (r.patientName ?? '').toLowerCase().includes(term) || patientDisplayId(r.patientId).toLowerCase().includes(term))
+    .filter(r => !term || (r.patientName ?? '').toLowerCase().includes(term) || patientDisplayId(r.patientId).toLowerCase().includes(term) || (r.bill?.code ?? '').toLowerCase().includes(term))
     // Urgent first, then oldest first.
     .sort((a, b) => view === 'done' ? 0 : (a.priority === 'Urgent' ? 0 : 1) - (b.priority === 'Urgent' ? 0 : 1) || a.createdAt.localeCompare(b.createdAt));
 
@@ -130,7 +130,7 @@ export default function LabPage() {
         <RefreshStamp loadedAt={loadedAt} onRefresh={refresh} isRefreshing={isRefreshing} className="justify-end" />
       </div>
 
-      <Input placeholder={t('Search by patient name or number…')} value={search} onChange={e => setSearch(e.target.value)} aria-label={t('Search')} />
+      <Input placeholder={t('Search by patient name, number or billing code…')} value={search} onChange={e => setSearch(e.target.value)} aria-label={t('Search')} />
 
       <Card>
         <CardContent className="p-0">
@@ -157,7 +157,7 @@ export default function LabPage() {
                       )}
                       {view === 'done' && request.bill && (
                         <p className={cn('text-xs font-medium', request.bill.status === 'Paid' ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400')}>
-                          {t('Bill {id}', { id: request.bill.id })} · {formatINR(request.bill.amount)} · {t(request.bill.status)}
+                          <span className="font-mono">{request.bill.code ?? request.bill.id}</span> · {formatINR(request.bill.amount)} · {t(request.bill.status)}
                         </p>
                       )}
                     </div>

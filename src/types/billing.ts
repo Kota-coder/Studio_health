@@ -11,12 +11,15 @@ export interface BillItem {
   originalUnitPrice?: number; // The suggested list price from medication master.
   total: number; // Calculated: quantity * unitPrice
   medicationId?: string; // Pharmacy bills: the pharmacy item sold (takes it out of stock)
+  drugSchedule?: string; // Pharmacy bills: OTC, H, H1, H2 or X, as it was when sold
 }
 
 // The name of one of the managed payment methods (payment_methods table), e.g. "Cash", "UPI".
 export type PaymentMethod = string;
 export type PaymentStatus = "Paid" | "Unpaid" | "Partially Paid" | "Cancelled"; // Changed "Pending" to "Cancelled"
 export type BillType = "Pharmacy" | "Treatment" | "";
+// The kind of bill, which decides its billing code: PHA, LAB, RAD or TRT.
+export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment";
 
 export interface Bill {
   id: string; // Unique bill ID (e.g., BILL-001)
@@ -24,6 +27,8 @@ export interface Bill {
   patientName: string; // Denormalized for easier display
   billDate: string; // ISO string or dd/MM/yyyy
   billType: BillType;
+  billCategory?: BillCategory; // set by the database from the type (Treatment unless chosen)
+  billingCode?: string; // e.g. PHA-00012, given by the database when the bill is created
   items: BillItem[];
   totalAmount: number; // Sum of all item totals
   paymentMethod: PaymentMethod | "";

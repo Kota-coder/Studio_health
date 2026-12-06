@@ -19,7 +19,7 @@ export interface TestRequest {
   createdAt: string;
   updatedAt: string;
   patientName?: string; // filled in by the lab queue
-  bill?: { id: string; status: string; amount: number }; // done requests: the test's bill
+  bill?: { id: string; status: string; amount: number; code?: string }; // done requests: the test's bill (code: its billing code)
 }
 
 export interface LabTechnician {

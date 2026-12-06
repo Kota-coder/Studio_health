@@ -49,7 +49,7 @@ export default function VendorsPage() {
     <PageBody>
       <PageHeader icon={Truck} title={t('Vendors')} description={t('Suppliers of medicines and materials, chosen when recording a purchase under Payments.')}
         actions={<>
-          <CsvImport what={t('vendors')} importRows={importRows}
+          <CsvImport what={t('vendors')} templateFile="vendors-template.csv" importRows={importRows}
             columns={[{ name: 'Name', required: true }, { name: 'ContactPerson' }, { name: 'PhoneNumber' }, { name: 'Email' }, { name: 'Address' }, { name: 'Notes' }]}
             example={'Name,ContactPerson,PhoneNumber,Email,Address,Notes\nABC Medical Supplies,John Smith,9876543210,john@abc.com,"12 Main Rd, Hyderabad",Weekly delivery'} />
           <Button asChild><Link href="/vendors/form"><PlusCircle className="mr-2 h-4 w-4" /> {t('Add Vendor')}</Link></Button>

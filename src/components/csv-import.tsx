@@ -1,12 +1,12 @@
 "use client";
 
 import { useRef, useState } from 'react';
-import { FileUp } from 'lucide-react';
+import { Download, FileUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { parseCsvRecords } from '@/lib/csv';
+import { downloadCsv, parseCsvRecords } from '@/lib/csv';
 
 export interface CsvColumn {
   name: string; // header in the file (matched without regard to case)
@@ -14,12 +14,14 @@ export interface CsvColumn {
   hint?: string; // e.g. "number, e.g. 12.50"
 }
 
-// "Import from CSV" button: explains the columns, reads the chosen file and hands the rows
-// (keyed by lower-case column name) to importRows, which saves the valid ones.
-export function CsvImport({ what, columns, example, importRows, disabled }: {
+// "Import from CSV" button: explains the columns, offers a template to download and fill in
+// (the headings in the right order, with the sample rows), reads the chosen file and hands the
+// rows (keyed by lower-case column name) to importRows, which saves the valid ones.
+export function CsvImport({ what, templateFile, columns, example, importRows, disabled }: {
   what: string; // e.g. "pharmacy items" (already translated)
+  templateFile?: string; // name of the downloadable template, e.g. "pharmacy-items-template.csv"
   columns: CsvColumn[];
-  example?: string; // a sample line
+  example?: string; // CSV text: the headings and one or more sample rows
   importRows: (rows: Record<string, string>[]) => Promise<{ imported: number; skipped: number }>;
   disabled?: boolean;
 }) {
@@ -28,6 +30,15 @@ export function CsvImport({ what, columns, example, importRows, disabled }: {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+
+  // The template: every column heading in order, then the sample rows to overwrite.
+  const downloadTemplate = () => {
+    const sample = example ? parseCsvRecords(example).records : [];
+    downloadCsv([
+      columns.map(c => c.name),
+      ...sample.map(record => columns.map(c => record[c.name.toLowerCase()] ?? '')),
+    ], templateFile ?? 'import-template.csv');
+  };
 
   const handleFile = async (file?: File) => {
     if (!file) return;
@@ -71,12 +82,16 @@ export function CsvImport({ what, columns, example, importRows, disabled }: {
             <DialogTitle>{t('Import {what} from CSV', { what })}</DialogTitle>
             <DialogDescription>{t('The first row must hold these column names (in any order). Columns marked * are required.')}</DialogDescription>
           </DialogHeader>
+          <div className="rounded-md border bg-muted/40 p-3">
+            <p className="mb-2 text-sm">{t('Not sure how to start? Download the template, replace the sample rows with your own, save it as CSV and choose it below.')}</p>
+            <Button type="button" variant="outline" size="sm" onClick={downloadTemplate}><Download className="mr-2 h-4 w-4" /> {t('Download template')}</Button>
+          </div>
           <ul className="space-y-1 text-sm">
             {columns.map(c => (
               <li key={c.name}><code className="rounded bg-muted px-1">{c.name}</code>{c.required ? ' *' : ''}{c.hint ? <span className="text-muted-foreground"> — {c.hint}</span> : null}</li>
             ))}
           </ul>
-          {example && <p className="break-all rounded bg-muted p-2 font-mono text-xs">{example}</p>}
+          {example && <p className="whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-xs">{example}</p>}
           <input ref={input} type="file" accept=".csv,text/csv" className="hidden" onChange={e => handleFile(e.target.files?.[0])} />
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setOpen(false)}>{t('Cancel')}</Button>

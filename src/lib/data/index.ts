@@ -24,6 +24,7 @@ import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { BillItem } from '@/types/billing';
 import { DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import { toDMY } from '@/lib/format';
+import { categoryForService } from '@/lib/pricing';
 
 type Row = Record<string, unknown>;
 
@@ -152,11 +153,13 @@ export const referringDoctors = {
 };
 const numberOrNull = (value: unknown) => (value == null ? null : Number(value));
 const medicationTable = table<Medication>('medications', 'name', [], REFERENCE_TTL);
+const medicationFromRow = (m: Medication): Medication =>
+  ({ ...m, listPrice: Number(m.listPrice), costPrice: numberOrNull(m.costPrice), sellingPrice: numberOrNull(m.sellingPrice), reorderLevel: numberOrNull(m.reorderLevel) });
 const materialTable = table<Material>('materials', 'name', [], REFERENCE_TTL);
 export const medications = {
   ...medicationTable,
-  async list() { return (await medicationTable.list()).map(m => ({ ...m, listPrice: Number(m.listPrice), reorderLevel: numberOrNull(m.reorderLevel) })); },
-  async get(id: string) { const m = await medicationTable.get(id); return m && { ...m, listPrice: Number(m.listPrice), reorderLevel: numberOrNull(m.reorderLevel) }; },
+  async list() { return (await medicationTable.list()).map(medicationFromRow); },
+  async get(id: string) { const m = await medicationTable.get(id); return m && medicationFromRow(m); },
 };
 export const materials = {
   ...materialTable,
@@ -166,7 +169,14 @@ export const materials = {
 export const vendors = table<Vendor>('vendors', 'name', [], REFERENCE_TTL);
 // The Super Admin's other hospitals (links only; see hospital_links in the schema).
 export const hospitalLinks = table<HospitalLink>('hospital_links', 'sort_order', ['created_at'], REFERENCE_TTL);
-export const testCatalog = table<MedicalTestCatalogItem>('medical_test_catalog', 'name', [], REFERENCE_TTL);
+const testCatalogTable = table<MedicalTestCatalogItem>('medical_test_catalog', 'name', [], REFERENCE_TTL);
+const testFromRow = (test: MedicalTestCatalogItem): MedicalTestCatalogItem =>
+  ({ ...test, defaultPrice: test.defaultPrice == null ? undefined : Number(test.defaultPrice), sellingPrice: numberOrNull(test.sellingPrice), costPrice: numberOrNull(test.costPrice) });
+export const testCatalog = {
+  ...testCatalogTable,
+  async list() { return (await testCatalogTable.list()).map(testFromRow); },
+  async get(id: string) { const test = await testCatalogTable.get(id); return test && testFromRow(test); },
+};
 export const treatmentTemplates = table<TreatmentTemplate>('treatment_templates', 'name', [], REFERENCE_TTL);
 // Managed by the Super Admin (Organization Setup → Payment Methods); in display order.
 export const paymentMethods = table<PaymentMethodOption>('payment_methods', 'sort_order', ['created_at'], REFERENCE_TTL);
@@ -696,14 +706,14 @@ export const patients = invalidatesOnWrite({
 const OPEN_REQUEST = ['Requested', 'In progress'];
 export type NewTestRequest = Pick<TestRequest, 'patientId' | 'testTypeId' | 'testTypeName' | 'priority' | 'notes' | 'assignedToStaffId'>;
 
-type TestBillRow = { bills: { id: string; payment_status: string; total_amount: number } | null } | null;
+type TestBillRow = { bills: { id: string; payment_status: string; total_amount: number; billing_code: string | null } | null } | null;
 
 function testRequestFromRow(row: Row): TestRequest {
   const { patients: patient, patient_tests: test, ...rest } = row as Row & { patients?: { first_name: string; last_name: string } | null; patient_tests?: TestBillRow };
   const request = fromRow<TestRequest>(rest);
   if (patient) request.patientName = `${patient.first_name} ${patient.last_name}`;
   const bill = test?.bills;
-  if (bill) request.bill = { id: bill.id, status: bill.payment_status, amount: Number(bill.total_amount) };
+  if (bill) request.bill = { id: bill.id, status: bill.payment_status, amount: Number(bill.total_amount), code: bill.billing_code ?? undefined };
   return request;
 }
 
@@ -732,7 +742,7 @@ export const testRequests = invalidatesOnWrite({
   // Requests finished in the last day, newest first, with their test's bill.
   async listRecentlyDone(): Promise<TestRequest[]> {
     const since = new Date(Date.now() - 86400000).toISOString();
-    const rows = check(await db().from('test_requests').select('*, patients(first_name, last_name), patient_tests(bills(id, payment_status, total_amount))')
+    const rows = check(await db().from('test_requests').select('*, patients(first_name, last_name), patient_tests(bills(id, payment_status, total_amount, billing_code))')
       .eq('status', 'Done').gte('completed_at', since).order('completed_at', { ascending: false }).limit(50));
     return (rows as Row[]).map(testRequestFromRow);
   },
@@ -787,18 +797,18 @@ export const testRequests = invalidatesOnWrite({
 // Pharmacy orders (the pharmacy's queue)
 // ---------------------------------------------------------------------------
 
-type BillSummaryRow = { id: string; payment_status: string; total_amount: number } | null;
+type BillSummaryRow = { id: string; payment_status: string; total_amount: number; billing_code: string | null } | null;
 
 function pharmacyOrderFromRow(row: Row): PharmacyOrder {
   const { patients: patient, bills: bill, ...rest } = row as Row & { patients?: { first_name: string; last_name: string } | null; bills?: BillSummaryRow };
   const order = fromRow<PharmacyOrder>(rest);
   order.items = order.items ?? [];
   if (patient) order.patientName = `${patient.first_name} ${patient.last_name}`;
-  if (bill) order.bill = { id: bill.id, status: bill.payment_status, amount: Number(bill.total_amount) };
+  if (bill) order.bill = { id: bill.id, status: bill.payment_status, amount: Number(bill.total_amount), code: bill.billing_code ?? undefined };
   return order;
 }
 
-const PHARMACY_ORDER_COLUMNS = '*, patients(first_name, last_name), bills(id, payment_status, total_amount)';
+const PHARMACY_ORDER_COLUMNS = '*, patients(first_name, last_name), bills(id, payment_status, total_amount, billing_code)';
 
 export const pharmacyOrders = invalidatesOnWrite({
   // Orders waiting to be dispensed, oldest first.
@@ -819,7 +829,7 @@ export const pharmacyOrders = invalidatesOnWrite({
 
   // One patient's orders (newest first), for the care notes they came from.
   async listForPatient(patientId: number): Promise<PharmacyOrder[]> {
-    const rows = check(await db().from('pharmacy_orders').select('*, bills(id, payment_status, total_amount)')
+    const rows = check(await db().from('pharmacy_orders').select('*, bills(id, payment_status, total_amount, billing_code)')
       .eq('patient_id', patientId).order('created_at', { ascending: false }).limit(100));
     return (rows as Row[]).map(pharmacyOrderFromRow);
   },
@@ -831,11 +841,15 @@ export const pharmacyOrders = invalidatesOnWrite({
   },
 
   // Dispenses an order: makes its pharmacy bill (Unpaid; taking the medicines out of stock)
-  // and marks the order dispensed. Items with quantity 0 are left out of the bill.
-  async dispense(order: PharmacyOrder, patientName: string, lines: Array<PharmacyOrderItem & { quantity: number; unitPrice: number }>): Promise<string> {
+  // and marks the order dispensed. Items with quantity 0 are left out of the bill. Each line
+  // is charged at its selling price, with the list price kept so the discount shows. Returns
+  // the bill (its id and billing code).
+  async dispense(order: PharmacyOrder, patientName: string,
+    lines: Array<PharmacyOrderItem & { quantity: number; unitPrice: number; listPrice?: number; drugSchedule?: string | null }>): Promise<Bill> {
     const items: BillItem[] = lines.filter(l => l.quantity > 0).map((l, i) => ({
       id: `${order.id}-${i}`, description: l.medicationName, medicationId: l.medicationId,
-      quantity: l.quantity, originalUnitPrice: l.unitPrice, unitPrice: l.unitPrice, total: l.quantity * l.unitPrice,
+      quantity: l.quantity, originalUnitPrice: l.listPrice ?? l.unitPrice, unitPrice: l.unitPrice, total: l.quantity * l.unitPrice,
+      ...(l.drugSchedule ? { drugSchedule: l.drugSchedule } : {}),
     }));
     if (items.length === 0) throw new Error('Enter a quantity for at least one medicine.');
     const dosages = lines.filter(l => l.dosage).map(l => `${l.medicationName} - ${l.dosage}`).join('; ');
@@ -846,14 +860,15 @@ export const pharmacyOrders = invalidatesOnWrite({
     };
     const bill = billFromRow(check(await db().from('bills').insert(toRow(fields)).select().single()) as Row);
     const updated = check(await db().from('pharmacy_orders')
-      .update({ status: 'Dispensed', bill_id: bill.id, items: lines.map(({ unitPrice: _price, ...item }) => item) })
+      .update({ status: 'Dispensed', bill_id: bill.id,
+        items: lines.map(({ medicationId, medicationName, dosage, quantity, unitPrice }) => ({ medicationId, medicationName, dosage, quantity, unitPrice })) })
       .eq('id', order.id).eq('status', 'Requested').select('id')) as Row[];
     if (updated.length === 0) {
       await db().from('bills').delete().eq('id', bill.id);
       throw new Error('This order has already been dispensed or cancelled.');
     }
     await addAuditEntry('bill', bill.id, 'Bill Created', 'Pharmacy bill created when the order was dispensed.');
-    return bill.id;
+    return bill;
   },
 
   async cancel(order: PharmacyOrder): Promise<void> {
@@ -882,7 +897,7 @@ function billFromRow(row: Row): Bill {
   return bill;
 }
 
-const BILL_LIST_COLUMNS = 'id, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
+const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
   + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at';
 
 export const bills = invalidatesOnWrite({
@@ -925,14 +940,28 @@ export const bills = invalidatesOnWrite({
     checkDeleted(await db().from('bills').delete().eq('id', id).select('id'));
   },
 
-  // An unpaid bill for one test at the given price, linked to the test so it isn't billed twice.
-  async createForTest(patient: Pick<Patient, 'id' | 'firstName' | 'lastName'>, test: Pick<TestEntry, 'id' | 'testTypeName' | 'datePerformed'>, price: number): Promise<Bill> {
+  // The bill with this billing code (e.g. PHA-00012), whatever its date; null when there is none.
+  async findByCode(code: string): Promise<Bill | null> {
+    const wanted = code.trim().toUpperCase();
+    if (!wanted) return null;
+    const row = check(await db().from('bills').select(BILL_LIST_COLUMNS).eq('billing_code', wanted).maybeSingle());
+    return row ? billFromRow(row as Row) : null;
+  },
+
+  // An unpaid bill for one test, linked to the test so it isn't billed twice. It is charged at
+  // the test's selling price (the list price is kept so the discount shows), and its billing
+  // code follows the kind of test (lab test, radiology or procedure).
+  async createForTest(patient: Pick<Patient, 'id' | 'firstName' | 'lastName'>, test: Pick<TestEntry, 'id' | 'testTypeName' | 'datePerformed'>,
+    priced: Pick<MedicalTestCatalogItem, 'defaultPrice' | 'sellingPrice' | 'serviceType'> | undefined): Promise<Bill> {
+    const list = priced?.defaultPrice ?? 0;
+    const price = priced?.sellingPrice ?? list;
     const fields: BillFields = {
       patientId: patient.id,
       patientName: `${patient.firstName} ${patient.lastName}`,
       billDate: toDMY(new Date()),
       billType: 'Treatment',
-      items: [{ id: `${test.id}-1`, description: test.testTypeName, quantity: 1, originalUnitPrice: price, unitPrice: price, total: price }],
+      billCategory: categoryForService(priced?.serviceType),
+      items: [{ id: `${test.id}-1`, description: test.testTypeName, quantity: 1, originalUnitPrice: list, unitPrice: price, total: price }],
       totalAmount: price,
       paymentMethod: '',
       paymentStatus: 'Unpaid',

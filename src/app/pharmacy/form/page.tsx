@@ -11,11 +11,13 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
+import { PriceFields, emptyPrices, pricesFrom, readPrices, type PriceState } from '@/components/price-fields';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { TREATMENT_TEMPLATES } from '@/config/treatmentTemplates';
 import { medications as medicationsRepo, treatmentTemplates as templatesRepo } from '@/lib/data';
-import type { Medication } from '@/types/medication';
+import { DRUG_SCHEDULES } from '@/lib/pricing';
+import type { DrugSchedule, Medication } from '@/types/medication';
 
 // Add or edit a pharmacy item. Access is checked by PageGuard.
 export default function PharmacyItemFormPage() {
@@ -27,7 +29,8 @@ export default function PharmacyItemFormPage() {
 
   const [name, setName] = useState('');
   const [treatment, setTreatment] = useState('');
-  const [listPrice, setListPrice] = useState('');
+  const [prices, setPrices] = useState<PriceState>(emptyPrices);
+  const [drugSchedule, setDrugSchedule] = useState<DrugSchedule | ''>('');
   const [quantityInPackage, setQuantityInPackage] = useState('');
   const [unitOfMeasure, setUnitOfMeasure] = useState('');
   const [additionalNotes, setAdditionalNotes] = useState('');
@@ -52,7 +55,8 @@ export default function PharmacyItemFormPage() {
           }
           setName(med.name);
           setTreatment(med.treatment);
-          setListPrice(String(med.listPrice));
+          setPrices(pricesFrom({ cost: med.costPrice, list: med.listPrice, selling: med.sellingPrice }));
+          setDrugSchedule(med.drugSchedule ?? '');
           setQuantityInPackage(med.quantityInPackage != null ? String(med.quantityInPackage) : '');
           setUnitOfMeasure(med.unitOfMeasure);
           setAdditionalNotes(med.additionalNotes || '');
@@ -67,8 +71,8 @@ export default function PharmacyItemFormPage() {
   const handleSubmit = async () => {
     if (!name.trim()) return invalid('Enter the name', 'Name is required.');
     if (!treatment) return invalid('Choose the treatment / purpose', 'Select a treatment template.');
-    const price = Number(listPrice);
-    if (listPrice.trim() === '' || !Number.isFinite(price) || price < 0) return invalid('Check the price', 'List price must be 0 or more.');
+    const read = readPrices(prices, { listRequired: true });
+    if (typeof read === 'string') return invalid('Check the prices', read);
     let quantity: number | undefined;
     if (quantityInPackage.trim() !== '') {
       quantity = Number(quantityInPackage);
@@ -81,7 +85,10 @@ export default function PharmacyItemFormPage() {
     const data: Omit<Medication, 'id'> = {
       name: name.trim(),
       treatment,
-      listPrice: price,
+      listPrice: read.list ?? 0,
+      costPrice: read.cost,
+      sellingPrice: read.selling,
+      drugSchedule: drugSchedule || null,
       quantityInPackage: quantity,
       unitOfMeasure: unitOfMeasure.trim(),
       additionalNotes: additionalNotes.trim(),
@@ -124,15 +131,22 @@ export default function PharmacyItemFormPage() {
               </SelectContent>
             </Select>
           </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <Label htmlFor="listPrice">List price (₹) for the package *</Label>
-              <Input id="listPrice" type="number" inputMode="decimal" value={listPrice} onChange={e => setListPrice(e.target.value)} placeholder="e.g., 150.75" min="0" step="0.01" />
-            </div>
-            <div>
-              <Label htmlFor="quantityInPackage">Quantity in package (optional, whole number)</Label>
-              <Input id="quantityInPackage" type="number" inputMode="numeric" value={quantityInPackage} onChange={e => setQuantityInPackage(e.target.value)} placeholder="e.g., 10, 100" min="0" step="1" />
-            </div>
+          <div>
+            <Label htmlFor="drugSchedule">{t('Drug category (schedule)')}</Label>
+            <Select onValueChange={value => setDrugSchedule(value === 'none' ? '' : value as DrugSchedule)} value={drugSchedule || 'none'}>
+              <SelectTrigger id="drugSchedule"><SelectValue placeholder={t('Not recorded')} /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">{t('Not recorded')}</SelectItem>
+                {DRUG_SCHEDULES.map(s => <SelectItem key={s.value} value={s.value}>{s.label} — {s.hint}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="mt-1 text-xs text-muted-foreground">{t('Shown to the pharmacist when dispensing and on the patient\'s receipt.')}</p>
+          </div>
+          <PriceFields idPrefix="med" value={prices} onChange={setPrices} unit={t('for the package')}
+            costLabel={t('Cost price (₹)')} costHelp={t('What we pay the vendor. Used to value stock until a purchase is recorded.')} />
+          <div>
+            <Label htmlFor="quantityInPackage">Quantity in package (optional, whole number)</Label>
+            <Input id="quantityInPackage" type="number" inputMode="numeric" value={quantityInPackage} onChange={e => setQuantityInPackage(e.target.value)} placeholder="e.g., 10, 100" min="0" step="1" />
           </div>
           <div>
             <Label htmlFor="unitOfMeasure">Unit of measure *</Label>
