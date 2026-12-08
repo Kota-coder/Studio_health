@@ -22,7 +22,8 @@ import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
-import type { BillItem } from '@/types/billing';
+import type { BillItem, BillItemBatch } from '@/types/billing';
+import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import { toDMY } from '@/lib/format';
 import { categoryForService } from '@/lib/pricing';
@@ -460,6 +461,88 @@ export const inventory = {
 };
 
 // ---------------------------------------------------------------------------
+// Vendor bills (supplier invoices) and the batches they bring in
+// ---------------------------------------------------------------------------
+
+export type NewInvoiceLine = Omit<StockBatch, 'id' | 'invoiceId' | 'lineAmount' | 'unitCost'>;
+export type NewPurchaseInvoice = Omit<PurchaseInvoice, 'id' | 'createdAt' | 'batchCount' | 'batches' | 'recordedByStaffName'>;
+
+export const vendorBills = {
+  async list(range: DateRange = {}): Promise<PurchaseInvoice[]> {
+    let query = db().from('purchase_invoices').select('*, stock_batches(count)').order('invoice_date', { ascending: false }).order('created_at', { ascending: false });
+    if (range.from) query = query.gte('invoice_date', range.from);
+    if (range.to) query = query.lte('invoice_date', range.to);
+    return (check(await query) as Row[]).map(row => {
+      const { stockBatches, ...rest } = fromRow<Row & { stockBatches?: Array<{ count: number }> }>(row);
+      return { ...(rest as unknown as PurchaseInvoice), attachments: (rest.attachments as string[]) ?? [], batchCount: stockBatches?.[0]?.count ?? 0 };
+    });
+  },
+  async get(id: string): Promise<PurchaseInvoice | null> {
+    const row = check(await db().from('purchase_invoices').select('*, stock_batches(*)').eq('id', id).maybeSingle());
+    if (!row) return null;
+    const { stockBatches, ...rest } = fromRow<Row & { stockBatches?: Row[] }>(row as Row);
+    return { ...(rest as unknown as PurchaseInvoice), attachments: (rest.attachments as string[]) ?? [],
+      batches: (stockBatches ?? []).map(b => fromRow<StockBatch>(b)).sort((a, b) => a.id - b.id) };
+  },
+  // Records the invoice and its lines; each line becomes a batch and adds to stock.
+  async create(invoice: NewPurchaseInvoice, lines: NewInvoiceLine[]): Promise<PurchaseInvoice> {
+    if (lines.length === 0) throw new Error('Add at least one medicine line.');
+    try {
+      const header = fromRow<PurchaseInvoice>(check(await db().from('purchase_invoices').insert(toRow(invoice)).select().single()) as Row);
+      const { error } = await db().from('stock_batches').insert(lines.map(l => ({ ...toRow(l), invoice_id: header.id })));
+      if (error) {
+        await db().from('purchase_invoices').delete().eq('id', header.id);
+        throw new Error(/purchase_invoices_number_idx|duplicate/.test(error.message) ? 'This invoice number is already recorded for this vendor.' : error.message);
+      }
+      return header;
+    } catch (e) {
+      if (e instanceof Error && /purchase_invoices_number_idx/.test(e.message)) throw new Error('This invoice number is already recorded for this vendor.');
+      throw e;
+    } finally { invalidate('summary:'); }
+  },
+  async markPaid(id: string, paidOn: string): Promise<void> {
+    check(await db().from('purchase_invoices').update({ payment_status: 'Paid', paid_on: paidOn }).eq('id', id));
+  },
+  // Removing an invoice takes its batches back out of stock (fails if any was already dispensed).
+  async remove(id: string): Promise<void> {
+    try { checkDeleted(await db().from('purchase_invoices').delete().eq('id', id).select('id')); } finally { invalidate('summary:'); }
+  },
+};
+
+export const stockBatches = {
+  // Batches with their remaining quantity. Medicine given: just that medicine's batches with stock.
+  async list(opts: { medicationId?: string; inStockOnly?: boolean } = {}): Promise<BatchStock[]> {
+    let query = db().from('stock_batch_summary').select('*').order('expiry_date').order('id');
+    if (opts.medicationId) query = query.eq('medication_id', opts.medicationId);
+    if (opts.inStockOnly) query = query.gt('remaining', 0);
+    return (check(await query) as Row[]).map(r => fromRow<BatchStock>(r));
+  },
+};
+
+export interface DispensedFilter extends DateRange {
+  medicationId?: string; batchNo?: string; supplier?: string; manufacturer?: string; patient?: string;
+  paymentStatus?: string; schedule?: string; expiringBefore?: string;
+}
+
+export const dispensedReport = {
+  async list(f: DispensedFilter = {}, limit = 2000): Promise<DispensedRow[]> {
+    const like = (v: string) => `%${v.trim().replace(/[%,()]/g, ' ')}%`;
+    let q = db().from('pharmacy_dispensed_report').select('*').order('dispensed_on', { ascending: false }).order('bill_id').limit(limit);
+    if (f.from) q = q.gte('dispensed_on', f.from);
+    if (f.to) q = q.lte('dispensed_on', f.to);
+    if (f.medicationId) q = q.eq('medication_id', f.medicationId);
+    if (f.batchNo?.trim()) q = q.ilike('batch_no', like(f.batchNo));
+    if (f.supplier?.trim()) q = q.ilike('supplier', like(f.supplier));
+    if (f.manufacturer?.trim()) q = q.ilike('manufacturer', like(f.manufacturer));
+    if (f.patient?.trim()) q = q.ilike('patient_name', like(f.patient));
+    if (f.paymentStatus) q = q.eq('payment_status', f.paymentStatus);
+    if (f.schedule) q = q.eq('drug_schedule', f.schedule);
+    if (f.expiringBefore) q = q.lte('expiry_date', f.expiringBefore);
+    return (check(await q) as Row[]).map(r => fromRow<DispensedRow>(r));
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Home dashboard summary: only the sections the signed-in role may see (home_summary()).
 // ---------------------------------------------------------------------------
 
@@ -854,11 +937,12 @@ export const pharmacyOrders = invalidatesOnWrite({
   // is charged at its selling price, with the list price kept so the discount shows. Returns
   // the bill (its id and billing code).
   async dispense(order: PharmacyOrder, patientName: string,
-    lines: Array<PharmacyOrderItem & { quantity: number; unitPrice: number; listPrice?: number; drugSchedule?: string | null }>): Promise<Bill> {
+    lines: Array<PharmacyOrderItem & { quantity: number; unitPrice: number; listPrice?: number; drugSchedule?: string | null; batches?: BillItemBatch[] }>): Promise<Bill> {
     const items: BillItem[] = lines.filter(l => l.quantity > 0).map((l, i) => ({
       id: `${order.id}-${i}`, description: l.medicationName, medicationId: l.medicationId,
       quantity: l.quantity, originalUnitPrice: l.listPrice ?? l.unitPrice, unitPrice: l.unitPrice, total: l.quantity * l.unitPrice,
       ...(l.drugSchedule ? { drugSchedule: l.drugSchedule } : {}),
+      ...(l.batches?.length ? { batches: l.batches } : {}),
     }));
     if (items.length === 0) throw new Error('Enter a quantity for at least one medicine.');
     const dosages = lines.filter(l => l.dosage).map(l => `${l.medicationName} - ${l.dosage}`).join('; ');

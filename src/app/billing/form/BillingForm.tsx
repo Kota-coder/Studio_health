@@ -277,11 +277,13 @@ export default function BillingForm() {
         billType,
         billCategory: billType === 'Pharmacy' ? 'Pharmacy' : billCategory,
         // Each line keeps its share of the discount and its total after it.
-        items: priced.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, discountAmount, medicationId, drugSchedule }) => ({
+        items: priced.map(({ id, description, quantity, unitPrice, originalUnitPrice, total, discountAmount, medicationId, drugSchedule, batches }) => ({
           id, description, quantity, unitPrice, originalUnitPrice, total,
           ...(discountAmount > 0 ? { discountAmount } : {}),
           ...(billType === 'Pharmacy' && medicationId ? { medicationId } : {}),
           ...(billType === 'Pharmacy' && drugSchedule ? { drugSchedule } : {}),
+          // The database trims the batches to the quantity, so a changed quantity stays consistent.
+          ...(billType === 'Pharmacy' && batches?.length ? { batches } : {}),
         })),
         totalAmount: grandTotal,
         discountAmount: discount,

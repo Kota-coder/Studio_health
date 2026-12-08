@@ -3,7 +3,7 @@
 // The menu, the page guard (components/page-guard.tsx) and the page titles all come from here.
 import {
   AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList, ShieldCheck,
-  HeartHandshake, Hospital, LayoutDashboard, Package, Pill, Receipt, Truck, Users, Wallet,
+  FileSpreadsheet, HeartHandshake, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { mayOpenPage, type PageAccess, type PageKey } from '@/config/permissions';
@@ -36,6 +36,8 @@ export const NAV_ITEMS: NavItem[] = [
 
   { href: '/inventory', label: 'Inventory', icon: Boxes, section: 'Pharmacy & Stock', page: 'inventory', module: 'inventory', duties: ['dispense'] },
   { href: '/pharmacy-orders', label: 'Pharmacy Orders', icon: ClipboardList, section: 'Pharmacy & Stock', page: 'pharmacyOrders', module: 'pharmacyOrders', duties: ['sendToPharmacy', 'dispense', 'collectPharmacy'] },
+  { href: '/vendor-bills', label: 'Vendor Bills', icon: PackagePlus, section: 'Pharmacy & Stock', page: 'vendorBills', module: 'vendorBills' },
+  { href: '/pharmacy-report', label: 'Pharmacy Report', icon: FileSpreadsheet, section: 'Pharmacy & Stock', page: 'pharmacyReport', module: 'pharmacyOrders' },
   { href: '/pharmacy', label: 'Pharmacy', icon: Pill, section: 'Pharmacy & Stock', page: 'medications', module: 'medications' },
   { href: '/materials', label: 'Materials', icon: Package, section: 'Pharmacy & Stock', page: 'materials', module: 'materials' },
   { href: '/vendors', label: 'Vendors', icon: Truck, section: 'Pharmacy & Stock', page: 'vendors', module: 'vendors' },

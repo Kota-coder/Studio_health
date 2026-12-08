@@ -80,6 +80,44 @@ ${input.parameters.map(p => `${p.id} | ${p.label} | ${p.type} | ${p.unit ?? ''} 
   });
 }
 
+// ---- Vendor (supplier) invoice: a photo or PDF becomes a draft of the invoice and its lines.
+export interface ScannedInvoiceLine {
+  productName: string; hsnCode: string; pack: string; manufacturer: string; batchNo: string;
+  expiry: string; // as printed, e.g. 08/27 or 08/2027
+  quantity: number; freeQuantity: number; mrp: number | null; purchaseRate: number; discountPercent: number; gstPercent: number;
+}
+export interface ScannedInvoice {
+  vendorName: string; vendorGstin: string; vendorDrugLicences: string; invoiceNumber: string;
+  invoiceDate: string; // yyyy-MM-dd
+  billType: 'Cash' | 'Credit' | ''; discountAmount: number; totalAmount: number | null; lines: ScannedInvoiceLine[];
+}
+export async function scanVendorInvoice(input: { dataUrl: string }): Promise<AiResult<ScannedInvoice>> {
+  return run(async () => {
+    const json = await generateJson({
+      system: SYSTEM, files: [{ dataUrl: input.dataUrl }], maxTokens: 6000,
+      prompt: `This is a medicine supplier's invoice (it may be a rotated photo with handwriting). Read it.
+Return {"vendorName":"","vendorGstin":"","vendorDrugLicences":"","invoiceNumber":"","invoiceDate":"yyyy-MM-dd","billType":"Cash|Credit","discountAmount":0,"totalAmount":0,
+"lines":[{"productName":"","hsnCode":"","pack":"","manufacturer":"","batchNo":"","expiry":"MM/YY as printed","quantity":0,"freeQuantity":0,"mrp":0,"purchaseRate":0,"discountPercent":0,"gstPercent":0}]}.
+Rules: one entry per printed product line, in order. purchaseRate is the per-unit rate (not the line amount). mrp is per unit. Use 0 for a missing number and "" for missing text; never guess a batch number, expiry or rate. discountAmount is the discount for the whole invoice in rupees (0 if none); discountPercent is a line's own discount. gstPercent is the line's total GST (CGST+SGST added together, or IGST). totalAmount is the net payable printed at the bottom. Ignore handwritten notes except to read an obvious date or "Paid".`,
+    });
+    const rawLines = Array.isArray(json.lines) ? json.lines as Array<Record<string, unknown>> : [];
+    const lines: ScannedInvoiceLine[] = rawLines.map(l => ({
+      productName: str(l.productName), hsnCode: str(l.hsnCode), pack: str(l.pack), manufacturer: str(l.manufacturer), batchNo: str(l.batchNo), expiry: str(l.expiry),
+      quantity: num(l.quantity) ?? 0, freeQuantity: num(l.freeQuantity) ?? 0, mrp: num(l.mrp) || null,
+      purchaseRate: num(l.purchaseRate) ?? 0, discountPercent: num(l.discountPercent) ?? 0, gstPercent: num(l.gstPercent) ?? 0,
+    })).filter(l => l.productName);
+    if (lines.length === 0) throw new AiError('unreadable');
+    const date = str(json.invoiceDate);
+    const billType = str(json.billType);
+    return {
+      vendorName: str(json.vendorName), vendorGstin: str(json.vendorGstin), vendorDrugLicences: str(json.vendorDrugLicences),
+      invoiceNumber: str(json.invoiceNumber), invoiceDate: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+      billType: billType === 'Cash' || billType === 'Credit' ? billType : '',
+      discountAmount: num(json.discountAmount) ?? 0, totalAmount: num(json.totalAmount) ?? null, lines,
+    };
+  });
+}
+
 // ---- Text helpers (the cheaper, quicker model).
 // A short recap of the patient for the doctor. The digest is built in the browser without the
 // patient's name, number or contact details.
