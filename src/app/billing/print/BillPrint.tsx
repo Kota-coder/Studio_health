@@ -51,13 +51,11 @@ export default function BillPrint() {
   const title = pharmacy
     ? (paid ? 'Pharmacy Payment Receipt' : cancelled ? 'Pharmacy Receipt (Cancelled)' : 'Pharmacy Receipt')
     : paid ? 'Payment Receipt' : cancelled ? 'Bill (Cancelled)' : 'Bill';
-  // What the lines cost at their prices (subtotal), the one discount on the whole bill, and
-  // the total saved against the list prices. Lines are shown before the discount.
+  // What the lines cost at their prices (subtotal) and the one discount on the whole bill.
+  // Lines are shown before the discount.
   const subtotal = bill.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-  const listTotal = bill.items.reduce((sum, item) => sum + (item.originalUnitPrice ?? item.unitPrice) * item.quantity, 0);
-  const priceDiscount = Math.max(0, listTotal - subtotal);
   const billDiscount = bill.discountAmount ?? 0;
-  const saved = priceDiscount + billDiscount;
+  const saved = billDiscount; // the same amount as the Discount row, so the bill adds up
   const labelSpan = 4; // the columns before Amount, for the summary rows' labels
   const Detail = ({ label, value }: { label: string; value?: string | null }) => (
     <div><dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt><dd className="text-sm font-medium">{value || '—'}</dd></div>
