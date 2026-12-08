@@ -123,6 +123,8 @@ begin
       when 'payments' then array['Admin', 'Doctor', 'Accounts']
       when 'financialDashboard' then array['Admin', 'Doctor', 'Accounts']
       when 'inventory' then array['Admin', 'Doctor', 'Nurse', 'Accounts', 'Pharmacist']
+      when 'vendorBills' then array['Admin', 'Accounts', 'Pharmacist']
+      when 'pharmacyReport' then array['Admin', 'Accounts', 'Pharmacist']
       else array[]::text[]
     end;
   end if;
@@ -264,6 +266,10 @@ create table if not exists public.vendors (
   address         text default '',
   notes           text default ''
 );
+-- Printed on every invoice a supplier sends.
+alter table public.vendors
+  add column if not exists gstin                text default '',
+  add column if not exists drug_licence_numbers text default '';
 
 create sequence if not exists public.treatment_templates_seq;
 create table if not exists public.treatment_templates (
@@ -558,6 +564,64 @@ create table if not exists public.stock_movements (
   created_at              timestamptz not null default now()
 );
 
+-- Supplier invoices and the batches of medicine they bring in. An invoice is the header (who
+-- sent it, its number and date, cash or credit, the totals as printed); each of its lines is
+-- one batch (batch number, expiry, manufacturer, HSN code, MRP, purchase rate, GST...).
+-- A batch puts its quantity (bought plus free) into stock; pharmacy bills then take stock out
+-- of batches, earliest expiry first, so every dispensed medicine can be traced to the
+-- invoice it came from. Both tables are kept in step with stock by triggers below.
+create sequence if not exists public.purchase_invoices_seq;
+create table if not exists public.purchase_invoices (
+  id                      text primary key default 'PINV-' || lpad(nextval('public.purchase_invoices_seq')::text, 4, '0'),
+  vendor_id               text references public.vendors (id) on delete set null,
+  vendor_name             text not null,                  -- as on the invoice (kept if the vendor is deleted)
+  vendor_gstin            text default '',
+  vendor_drug_licences    text default '',
+  invoice_number          text not null,
+  invoice_date            date not null,
+  bill_type               text not null default 'Credit', -- Cash or Credit
+  payment_status          text not null default 'Unpaid', -- whether we have paid the supplier
+  paid_on                 date,
+  sub_total               numeric(12, 2) not null default 0, -- lines before discount and tax
+  discount_amount         numeric(12, 2) not null default 0,
+  taxable_amount          numeric(12, 2) not null default 0,
+  gst_amount              numeric(12, 2) not null default 0, -- CGST + SGST (or IGST)
+  rounding                numeric(12, 2) not null default 0,
+  total_amount            numeric(12, 2) not null default 0, -- net payable, as printed
+  notes                   text,
+  attachments             text[] not null default '{}',   -- storage paths of the invoice photos
+  recorded_by_staff_id    bigint references public.staff (id) on delete set null,
+  recorded_by_staff_name  text,
+  created_at              timestamptz not null default now()
+);
+
+create table if not exists public.stock_batches (
+  id                  bigint generated always as identity primary key,
+  invoice_id          text not null references public.purchase_invoices (id) on delete cascade,
+  medication_id       text not null references public.medications (id) on delete restrict,
+  product_name        text not null,                      -- as printed on the invoice
+  hsn_code            text default '',
+  manufacturer        text default '',
+  pack                text default '',                    -- e.g. 1's, 1*10, 2ML
+  batch_no            text not null,
+  expiry_date         date not null,                      -- last day of the printed month
+  mrp                 numeric(12, 2),                     -- per unit
+  quantity            numeric(12, 2) not null,            -- bought
+  free_quantity       numeric(12, 2) not null default 0,  -- free with the purchase
+  purchase_rate       numeric(12, 2) not null default 0,  -- per unit, before discount and tax
+  discount_percent    numeric(6, 2) not null default 0,
+  gst_percent         numeric(5, 2) not null default 0,
+  line_amount         numeric(12, 2) not null default 0,  -- quantity x rate after discount, before tax
+  unit_cost           numeric(12, 4) not null default 0,  -- line_amount over everything received (free included)
+  -- Copied from the invoice so batches read without it (see stamp_stock_batch()).
+  vendor_name         text,
+  invoice_number      text,
+  invoice_date        date,
+  created_at          timestamptz not null default now()
+);
+
+alter table public.stock_movements add column if not exists batch_id bigint references public.stock_batches (id) on delete restrict;
+
 -- -----------------------------------------------------------------------------
 -- Duty roster and attendance
 -- -----------------------------------------------------------------------------
@@ -806,7 +870,15 @@ alter table public.stock_movements add constraint stock_movements_reason_check
   check (reason in ('purchase', 'received', 'opening', 'dispensed', 'used', 'expired', 'adjustment'));
 alter table public.stock_movements drop constraint if exists stock_movements_source_check;
 alter table public.stock_movements add constraint stock_movements_source_check
-  check (source_type is null or (source_type in ('bill', 'payment') and source_id is not null));
+  check (source_type is null or (source_type in ('bill', 'payment', 'invoice') and source_id is not null));
+alter table public.purchase_invoices drop constraint if exists purchase_invoices_bill_type_check;
+alter table public.purchase_invoices add constraint purchase_invoices_bill_type_check check (bill_type in ('Cash', 'Credit'));
+alter table public.purchase_invoices drop constraint if exists purchase_invoices_payment_status_check;
+alter table public.purchase_invoices add constraint purchase_invoices_payment_status_check check (payment_status in ('Paid', 'Unpaid'));
+alter table public.stock_batches drop constraint if exists stock_batches_quantities_check;
+alter table public.stock_batches add constraint stock_batches_quantities_check
+  check (quantity >= 0 and free_quantity >= 0 and quantity + free_quantity > 0 and purchase_rate >= 0
+         and discount_percent between 0 and 100 and gst_percent between 0 and 100 and (mrp is null or mrp >= 0));
 alter table public.stock_movements drop constraint if exists stock_movements_quantity_check;
 alter table public.stock_movements add constraint stock_movements_quantity_check check (quantity <> 0);
 alter table public.medications drop constraint if exists medications_reorder_level_check;
@@ -846,6 +918,11 @@ create index if not exists audit_log_entity_idx on public.audit_log (entity_type
 create index if not exists payment_transactions_bill_idx on public.payment_transactions (bill_id);
 create index if not exists stock_movements_medication_idx on public.stock_movements (medication_id, created_at desc) where medication_id is not null;
 create index if not exists stock_movements_material_idx on public.stock_movements (material_id, created_at desc) where material_id is not null;
+create unique index if not exists purchase_invoices_number_idx on public.purchase_invoices (lower(trim(vendor_name)), lower(trim(invoice_number)));
+create index if not exists purchase_invoices_date_idx on public.purchase_invoices (invoice_date desc);
+create index if not exists stock_batches_invoice_idx on public.stock_batches (invoice_id);
+create index if not exists stock_batches_medication_idx on public.stock_batches (medication_id, expiry_date);
+create index if not exists stock_movements_batch_idx on public.stock_movements (batch_id) where batch_id is not null;
 create index if not exists stock_movements_source_idx on public.stock_movements (source_type, source_id) where source_type is not null;
 create index if not exists test_requests_open_idx on public.test_requests (created_at) where status in ('Requested', 'In progress');
 create index if not exists test_requests_patient_idx on public.test_requests (patient_id, created_at desc);
@@ -1016,9 +1093,23 @@ create trigger hospital_profile_touch before update on public.hospital_profile
 
 -- Inventory: pharmacy bills take stock out. A bill item counts against a pharmacy item
 -- when it carries that item's id, or (older bills, typed names) has exactly its name.
--- Cancelled bills take nothing. Re-run whenever the bill's items, type, status or date change.
+-- An item may also carry the batches it was given from (item.batches: [{batchId, quantity}],
+-- chosen when the pharmacy dispenses, earliest expiry first): those quantities come out of
+-- their batches; whatever is left of the item (or all of it, on older bills) comes out of
+-- the medicine without a batch. Cancelled bills take nothing. Re-run whenever the bill's
+-- items, type, status or date change.
 create or replace function public.sync_bill_stock() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  item jsonb;
+  bt jsonb;
+  med_id text;
+  qty numeric;
+  remaining numeric;
+  take numeric;
+  batch bigint;
+  loose jsonb := '{}';  -- medicine id -> quantity not taken from a recorded batch
+  note text;
 begin
   if tg_op = 'UPDATE' and current_setting('seva.stock_resync', true) is distinct from 'on'
      and old.items is not distinct from new.items
@@ -1032,21 +1123,38 @@ begin
     delete from public.stock_movements where source_type = 'bill' and source_id = old.id;
   end if;
   if tg_op in ('INSERT', 'UPDATE') and new.bill_type = 'Pharmacy' and coalesce(new.payment_status, '') <> 'Cancelled' then
-    insert into public.stock_movements
-      (medication_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
-    select med.id, -sum(line.qty), 'dispensed', 'bill', new.id, new.billed_on,
-           'Bill ' || new.id || ' · ' || new.patient_name, new.processed_by_staff_id, new.processed_by_staff_name
-    from jsonb_array_elements(case when jsonb_typeof(new.items) = 'array' then new.items else '[]'::jsonb end) item
-    cross join lateral (select case when item->>'quantity' ~ '^\s*-?[0-9]+(\.[0-9]+)?\s*$'
-                                    then (item->>'quantity')::numeric else 0 end as qty) line
-    join lateral (
-      select m.id from public.medications m
+    note := 'Bill ' || new.id || ' · ' || new.patient_name;
+    for item in select value from jsonb_array_elements(case when jsonb_typeof(new.items) = 'array' then new.items else '[]'::jsonb end) loop
+      qty := case when item->>'quantity' ~ '^\s*-?[0-9]+(\.[0-9]+)?\s*$' then (item->>'quantity')::numeric else 0 end;
+      select m.id into med_id from public.medications m
       where m.id = item->>'medicationId' or lower(trim(m.name)) = lower(trim(item->>'description'))
       order by (m.id = item->>'medicationId') desc nulls last, m.id
-      limit 1
-    ) med on true
-    group by med.id
-    having sum(line.qty) <> 0;
+      limit 1;
+      if med_id is null or qty = 0 then continue; end if;
+      remaining := qty;
+      if qty > 0 and jsonb_typeof(item->'batches') = 'array' then
+        for bt in select value from jsonb_array_elements(item->'batches') loop
+          exit when remaining <= 0;
+          batch := case when bt->>'batchId' ~ '^[0-9]+$' then (bt->>'batchId')::bigint end;
+          take := least(case when bt->>'quantity' ~ '^\s*[0-9]+(\.[0-9]+)?\s*$' then (bt->>'quantity')::numeric else 0 end, remaining);
+          if batch is not null and take > 0
+             and exists (select 1 from public.stock_batches sb where sb.id = batch and sb.medication_id = med_id) then
+            insert into public.stock_movements
+              (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+            values (med_id, batch, -take, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name);
+            remaining := remaining - take;
+          end if;
+        end loop;
+      end if;
+      if remaining <> 0 then
+        loose := jsonb_set(loose, array[med_id], to_jsonb(coalesce((loose->>med_id)::numeric, 0) + remaining));
+      end if;
+    end loop;
+    insert into public.stock_movements
+      (medication_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+    select l.key, -(l.value)::numeric, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name
+    from jsonb_each_text(loose) l
+    where (l.value)::numeric <> 0;
   end if;
   return coalesce(new, old);
 end
@@ -1121,6 +1229,135 @@ $$;
 drop trigger if exists stock_movements_stamp on public.stock_movements;
 create trigger stock_movements_stamp before insert on public.stock_movements
   for each row execute function public.stamp_stock_movement();
+
+-- Supplier invoices: who recorded one, and tidy values.
+create or replace function public.stamp_purchase_invoice() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' and auth.role() is distinct from 'service_role' then
+    new.recorded_by_staff_id := public.current_staff_id();
+    new.recorded_by_staff_name := (select name from public.staff where id = new.recorded_by_staff_id);
+  end if;
+  new.vendor_name := trim(new.vendor_name);
+  new.invoice_number := trim(new.invoice_number);
+  new.paid_on := case when new.payment_status = 'Paid' then coalesce(new.paid_on, (now() at time zone 'Asia/Kolkata')::date) end;
+  return new;
+end
+$$;
+drop trigger if exists purchase_invoices_stamp on public.purchase_invoices;
+create trigger purchase_invoices_stamp before insert or update on public.purchase_invoices
+  for each row execute function public.stamp_purchase_invoice();
+
+-- Changing an invoice's supplier, number or date updates its batches (and so their stock rows).
+create or replace function public.refresh_invoice_batches() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.stock_batches set invoice_id = invoice_id where invoice_id = new.id;
+  return new;
+end
+$$;
+drop trigger if exists purchase_invoices_refresh_batches on public.purchase_invoices;
+create trigger purchase_invoices_refresh_batches after update on public.purchase_invoices
+  for each row when (old.vendor_name is distinct from new.vendor_name
+                     or old.invoice_number is distinct from new.invoice_number
+                     or old.invoice_date is distinct from new.invoice_date)
+  execute function public.refresh_invoice_batches();
+
+-- A batch's amounts are worked out here, never trusted from the browser. It cannot be changed
+-- to less than has already been given out of it, nor moved to another medicine.
+create or replace function public.stamp_stock_batch() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  out_qty numeric;
+begin
+  select i.vendor_name, i.invoice_number, i.invoice_date into new.vendor_name, new.invoice_number, new.invoice_date
+  from public.purchase_invoices i where i.id = new.invoice_id;
+  new.batch_no := trim(new.batch_no);
+  new.line_amount := round(new.quantity * new.purchase_rate * (1 - new.discount_percent / 100), 2);
+  new.unit_cost := round(new.line_amount / (new.quantity + new.free_quantity), 4);
+  if tg_op = 'UPDATE' then
+    select coalesce(sum(quantity), 0) into out_qty from public.stock_movements
+    where batch_id = new.id and source_type is distinct from 'invoice';
+    if new.medication_id is distinct from old.medication_id and out_qty <> 0 then
+      raise exception 'Part of batch % has already been given out, so its medicine cannot be changed.', old.batch_no;
+    end if;
+    if new.quantity + new.free_quantity + out_qty < 0 then
+      raise exception 'Batch % has already had % given out, so its quantity cannot be less than that.', old.batch_no, -out_qty;
+    end if;
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists stock_batches_stamp on public.stock_batches;
+create trigger stock_batches_stamp before insert or update on public.stock_batches
+  for each row execute function public.stamp_stock_batch();
+
+-- A batch's quantity is a stock-in row (source 'invoice'), kept in step with it.
+create or replace function public.sync_batch_stock() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'UPDATE' then
+    delete from public.stock_movements where batch_id = old.id and source_type = 'invoice';
+  end if;
+  insert into public.stock_movements
+    (medication_id, batch_id, quantity, unit_cost, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+  select new.medication_id, new.id, new.quantity + new.free_quantity, new.unit_cost, 'purchase', 'invoice', new.invoice_id, i.invoice_date,
+         'Invoice ' || i.invoice_number || ' · ' || i.vendor_name, i.recorded_by_staff_id, i.recorded_by_staff_name
+  from public.purchase_invoices i where i.id = new.invoice_id;
+  return new;
+end
+$$;
+drop trigger if exists stock_batches_sync_stock on public.stock_batches;
+create trigger stock_batches_sync_stock after insert or update on public.stock_batches
+  for each row execute function public.sync_batch_stock();
+
+-- Deleting a batch (or its invoice) takes its stock-in back out, unless some was given out.
+create or replace function public.remove_batch_stock() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from public.stock_movements where batch_id = old.id and source_type is distinct from 'invoice') then
+    raise exception 'Batch % (invoice %) cannot be removed: medicine from it has already been given out.', old.batch_no, old.invoice_number;
+  end if;
+  delete from public.stock_movements where batch_id = old.id;
+  return old;
+end
+$$;
+drop trigger if exists stock_batches_remove_stock on public.stock_batches;
+create trigger stock_batches_remove_stock before delete on public.stock_batches
+  for each row execute function public.remove_batch_stock();
+
+-- Stock left in each batch, and what was dispensed from which batch. security_invoker: the
+-- viewer's own access to bills and stock applies.
+create or replace view public.stock_batch_summary with (security_invoker = true) as
+select sb.id, sb.invoice_id, sb.medication_id, m.name as medication_name, sb.product_name, sb.hsn_code, sb.manufacturer, sb.pack,
+       sb.batch_no, sb.expiry_date, sb.mrp, sb.quantity, sb.free_quantity, sb.purchase_rate, sb.discount_percent, sb.gst_percent,
+       sb.line_amount, sb.unit_cost, sb.vendor_name, sb.invoice_number, sb.invoice_date,
+       coalesce((select sum(x.quantity) from public.stock_movements x where x.batch_id = sb.id), 0) as remaining
+from public.stock_batches sb
+join public.medications m on m.id = sb.medication_id;
+
+-- One row per medicine given on a pharmacy bill, per batch it came from, read from the stock
+-- rows the bill made (so it always agrees with stock). Quantities from before batches were
+-- recorded show without a batch. Prices come from the bill's line for that medicine.
+create or replace view public.pharmacy_dispensed_report with (security_invoker = true) as
+select b.id as bill_id, b.billing_code, b.billed_on as dispensed_on, b.patient_id, b.patient_name, b.payment_status,
+       b.processed_by_staff_name as dispensed_by,
+       sm.medication_id, coalesce(it.item->>'description', med.name) as medicine, coalesce(it.item->>'drugSchedule', '') as drug_schedule,
+       -sm.quantity as quantity,
+       case when it.item->>'unitPrice' ~ '^-?[0-9.]+$' then (it.item->>'unitPrice')::numeric end as selling_price,
+       case when it.item->>'originalUnitPrice' ~ '^-?[0-9.]+$' then (it.item->>'originalUnitPrice')::numeric end as list_price,
+       sb.id as batch_id, sb.batch_no, sb.expiry_date, sb.manufacturer, sb.hsn_code, sb.pack, sb.mrp, sb.gst_percent,
+       sb.purchase_rate, sb.vendor_name as supplier, sb.invoice_number, sb.invoice_date
+from public.stock_movements sm
+join public.bills b on b.id = sm.source_id
+join public.medications med on med.id = sm.medication_id
+left join lateral (
+  select i as item from jsonb_array_elements(case when jsonb_typeof(b.items) = 'array' then b.items else '[]'::jsonb end) i
+  where i->>'medicationId' = sm.medication_id or lower(trim(i->>'description')) = lower(trim(med.name))
+  limit 1
+) it on true
+left join public.stock_batches sb on sb.id = sm.batch_id
+where sm.source_type = 'bill' and sm.reason = 'dispensed';
 
 -- Test requests: who asked comes from the session; names come from the staff table; taking
 -- a request without a technician assigns it to whoever takes it.
@@ -2148,6 +2385,37 @@ create policy stock_movements_insert on public.stock_movements for insert to aut
               and (select public.page_allowed('inventory')));
 create policy stock_movements_delete on public.stock_movements for delete to authenticated
   using (source_type is null and (select public.has_role(array['Super Admin', 'Admin'])));
+
+-- Supplier invoices (PAGE_ROLES.vendorBills): the roles that run purchasing read and record
+-- them; batches (batch number, expiry, MRP) are readable by all staff like stock itself. Only
+-- Super Admin and Admin delete. A batch that has been given out cannot be removed (trigger).
+alter table public.purchase_invoices enable row level security;
+alter table public.stock_batches enable row level security;
+drop policy if exists purchase_invoices_select on public.purchase_invoices;
+drop policy if exists purchase_invoices_insert on public.purchase_invoices;
+drop policy if exists purchase_invoices_update on public.purchase_invoices;
+drop policy if exists purchase_invoices_delete on public.purchase_invoices;
+create policy purchase_invoices_select on public.purchase_invoices for select to authenticated
+  using ((select public.page_allowed('vendorBills')));
+create policy purchase_invoices_insert on public.purchase_invoices for insert to authenticated
+  with check ((select public.page_allowed('vendorBills')));
+create policy purchase_invoices_update on public.purchase_invoices for update to authenticated
+  using ((select public.page_allowed('vendorBills'))) with check ((select public.page_allowed('vendorBills')));
+create policy purchase_invoices_delete on public.purchase_invoices for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+drop policy if exists stock_batches_select on public.stock_batches;
+drop policy if exists stock_batches_insert on public.stock_batches;
+drop policy if exists stock_batches_update on public.stock_batches;
+drop policy if exists stock_batches_delete on public.stock_batches;
+create policy stock_batches_select on public.stock_batches for select to authenticated
+  using ((select public.is_active_staff()));
+create policy stock_batches_insert on public.stock_batches for insert to authenticated
+  with check ((select public.page_allowed('vendorBills')));
+create policy stock_batches_update on public.stock_batches for update to authenticated
+  using ((select public.page_allowed('vendorBills'))) with check ((select public.page_allowed('vendorBills')));
+create policy stock_batches_delete on public.stock_batches for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+grant select on public.stock_batch_summary, public.pharmacy_dispensed_report to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- File storage

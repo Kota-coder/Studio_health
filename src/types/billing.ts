@@ -13,6 +13,13 @@ export interface BillItem {
   medicationId?: string; // Pharmacy bills: the pharmacy item sold (takes it out of stock)
   drugSchedule?: string; // Pharmacy bills: OTC, H, H1, H2 or X, as it was when sold
   discountAmount?: number; // This line's share of the bill's discount; total is after it
+  // Pharmacy bills: the batches it was given from, earliest expiry first (see lib/batches.ts).
+  batches?: BillItemBatch[];
+}
+
+export interface BillItemBatch {
+  batchId: number;
+  quantity: number;
 }
 
 // The name of one of the managed payment methods (payment_methods table), e.g. "Cash", "UPI".

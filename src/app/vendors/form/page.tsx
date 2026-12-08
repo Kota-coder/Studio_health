@@ -32,6 +32,8 @@ export default function VendorFormPage() {
   const [phoneNumber, setPhoneNumber] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
+  const [gstin, setGstin] = useState('');
+  const [licences, setLicences] = useState('');
   const [notes, setNotes] = useState('');
   const [isLoading, setIsLoading] = useState(!!editId);
   const [isSaving, setIsSaving] = useState(false);
@@ -49,6 +51,8 @@ export default function VendorFormPage() {
       setPhoneNumber(vendor.phoneNumber || '');
       setEmail(vendor.email || '');
       setAddress(vendor.address || '');
+      setGstin(vendor.gstin || '');
+      setLicences(vendor.drugLicenceNumbers || '');
       setNotes(vendor.notes || '');
     }).catch(() => toast({ title: 'Could not load the vendor', variant: 'destructive' }))
       .finally(() => setIsLoading(false));
@@ -69,6 +73,8 @@ export default function VendorFormPage() {
       phoneNumber: phoneNumber.trim() || undefined,
       email: email.trim() || undefined,
       address: address.trim() || undefined,
+      gstin: gstin.trim().toUpperCase() || undefined,
+      drugLicenceNumbers: licences.trim() || undefined,
       notes: notes.trim() || undefined,
     };
     setIsSaving(true);
@@ -115,6 +121,16 @@ export default function VendorFormPage() {
           <div>
             <Label htmlFor="address">Address (optional)</Label>
             <Textarea id="address" value={address} onChange={e => setAddress(e.target.value)} placeholder="e.g., 12 Main Road, Hyderabad" />
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <Label htmlFor="gstin">GSTIN (optional)</Label>
+              <Input id="gstin" value={gstin} onChange={e => setGstin(e.target.value)} placeholder="e.g., 36ABCDE1234F1Z5" />
+            </div>
+            <div>
+              <Label htmlFor="licences">Drug licence numbers (optional)</Label>
+              <Input id="licences" value={licences} onChange={e => setLicences(e.target.value)} placeholder="e.g., 20B 1234, 21B 1234" />
+            </div>
           </div>
           <div>
             <Label htmlFor="notes">Additional notes (optional)</Label>

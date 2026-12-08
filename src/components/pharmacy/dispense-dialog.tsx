@@ -10,7 +10,9 @@ import { Input } from '@/components/ui/input';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useWorkflow } from '@/hooks/use-workflow';
-import { inventory, medications as medicationsRepo, pharmacyOrders } from '@/lib/data';
+import { inventory, medications as medicationsRepo, pharmacyOrders, stockBatches } from '@/lib/data';
+import { allocateFefo, formatExpiry } from '@/lib/batches';
+import type { BatchStock } from '@/types/vendorBill';
 import { formatINR } from '@/lib/format';
 import { formatQty } from '@/lib/inventory';
 import { discountPercent, needsRegisterEntry, sellingPriceOf } from '@/lib/pricing';
@@ -20,6 +22,7 @@ interface Line {
   medicationId: string; medicationName: string; dosage?: string; quantity: string;
   listPrice: number; unitPrice: number; // list price, and the selling price charged
   schedule?: string | null; onHand: number | null; unit: string;
+  batches: BatchStock[]; // batches with stock, for picking earliest expiry first
 }
 
 type After = 'none' | 'print' | 'pay';
@@ -45,7 +48,7 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
   useEffect(() => {
     if (!open) return;
     setLines(null);
-    Promise.all([medicationsRepo.list(), inventory.summary().catch(() => [])]).then(([meds, stock]) => {
+    Promise.all([medicationsRepo.list(), inventory.summary().catch(() => []), stockBatches.list({ inStockOnly: true }).catch(() => [] as BatchStock[])]).then(([meds, stock, batches]) => {
       setLines(order.items.map(item => {
         const med = meds.find(m => m.id === item.medicationId);
         const onHand = stock.find(s => s.kind === 'pharmacy' && s.id === item.medicationId)?.onHand ?? null;
@@ -53,6 +56,7 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
           medicationId: item.medicationId, medicationName: item.medicationName, dosage: item.dosage,
           quantity: String(item.quantity ?? 1), listPrice: med?.listPrice ?? 0, unitPrice: med ? sellingPriceOf(med) : 0,
           schedule: med?.drugSchedule, onHand, unit: med?.unitOfMeasure ?? '',
+          batches: batches.filter(b => b.medicationId === item.medicationId),
         };
       }));
     }).catch(() => toast({ title: t('Could not load the medicines'), variant: 'destructive' }));
@@ -69,6 +73,7 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
       const bill = await pharmacyOrders.dispense(order, patientName, lines.map(line => ({
         medicationId: line.medicationId, medicationName: line.medicationName, dosage: line.dosage, quantity: qty(line),
         unitPrice: line.unitPrice, listPrice: line.listPrice, drugSchedule: line.schedule,
+        batches: allocateFefo(line.batches, qty(line)).batches,
       })));
       toast({ title: t('Dispensed'), description: t('Bill {id} for {amount} is waiting for payment.', { id: bill.billingCode ?? bill.id, amount: formatINR(total) }) });
       onOpenChange(false);
@@ -107,6 +112,15 @@ export function DispenseDialog({ order, patientName, open, onOpenChange, onDone 
                         {t('In stock')}: {line.onHand != null ? `${formatQty(line.onHand)}${line.unit ? ` ${line.unit}` : ''}` : '—'} · {formatINR(line.unitPrice)} {t('each')}
                         {discount > 0 && <> ({t('list')} <s>{formatINR(line.listPrice)}</s>, {t('{n}% off', { n: discount })})</>}
                       </p>
+                      {line.batches.length > 0 && qty(line) > 0 && (() => {
+                        const plan = allocateFefo(line.batches, qty(line));
+                        return (
+                          <p className="text-xs text-muted-foreground break-words">
+                            {t('Batches')}: {plan.batches.map(p => { const b = line.batches.find(x => x.id === p.batchId); return `${b?.batchNo ?? p.batchId} (${t('exp')} ${formatExpiry(b?.expiryDate)}) × ${formatQty(p.quantity)}`; }).join(', ') || '—'}
+                            {plan.shortBy > 0 && <span className="text-destructive"> · {formatQty(plan.shortBy)} {t('not covered by a batch')}{plan.skippedExpired > 0 ? ` (${t('expired stock not used')})` : ''}</span>}
+                          </p>
+                        );
+                      })()}
                       {needsRegisterEntry(line.schedule) && <p className="text-xs text-destructive">{t('Schedule {s}: keep the register entry for this sale.', { s: line.schedule ?? '' })}</p>}
                     </div>
                     <div className="w-20 shrink-0">

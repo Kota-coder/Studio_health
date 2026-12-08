@@ -26,6 +26,11 @@ export const PAGE_ROLES = {
   // Also who may record stock entries (the database enforces the same).
   inventory: ["Super Admin", "Admin", "Doctor", "Nurse", "Accounts", "Pharmacist"],
   vendors: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
+  // Supplier invoices with their batches (the database enforces the same).
+  vendorBills: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
+  // What was dispensed from which batch, and stock by batch. The bills in it follow the
+  // billing rules in the database; this decides who sees the page.
+  pharmacyReport: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
   staff: ["Super Admin", "Admin", "Doctor"],
   departments: ["Super Admin", "Admin"],
   paymentMethods: ["Super Admin"],
