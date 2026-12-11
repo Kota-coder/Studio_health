@@ -1154,12 +1154,18 @@ begin
           exit when remaining <= 0;
           batch := case when bt->>'batchId' ~ '^[0-9]+$' then (bt->>'batchId')::bigint end;
           take := least(case when bt->>'quantity' ~ '^\s*[0-9]+(\.[0-9]+)?\s*$' then (bt->>'quantity')::numeric else 0 end, remaining);
+          -- A batch gives only what it still holds (locked, so two bills cannot both take the last of it),
+          -- and a new bill cannot use an expired batch. Whatever a batch cannot give comes out loose.
           if batch is not null and take > 0
-             and exists (select 1 from public.stock_batches sb where sb.id = batch and sb.medication_id = med_id) then
-            insert into public.stock_movements
-              (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
-            values (med_id, batch, -take, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name);
-            remaining := remaining - take;
+             and exists (select 1 from public.stock_batches sb where sb.id = batch and sb.medication_id = med_id
+                         and (tg_op = 'UPDATE' or sb.expiry_date >= current_date) for update) then
+            take := least(take, greatest((select coalesce(sum(x.quantity), 0) from public.stock_movements x where x.batch_id = batch), 0));
+            if take > 0 then
+              insert into public.stock_movements
+                (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+              values (med_id, batch, -take, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name);
+              remaining := remaining - take;
+            end if;
           end if;
         end loop;
       end if;
@@ -2418,8 +2424,11 @@ create policy purchase_invoices_insert on public.purchase_invoices for insert to
   with check ((select public.page_allowed('vendorBills')));
 create policy purchase_invoices_update on public.purchase_invoices for update to authenticated
   using ((select public.page_allowed('vendorBills'))) with check ((select public.page_allowed('vendorBills')));
+-- Admins can delete any invoice; whoever may record invoices can delete one that has no batches
+-- (what is left behind when saving the lines fails).
 create policy purchase_invoices_delete on public.purchase_invoices for delete to authenticated
-  using ((select public.has_role(array['Super Admin', 'Admin'])));
+  using ((select public.has_role(array['Super Admin', 'Admin']))
+         or ((select public.page_allowed('vendorBills')) and not exists (select 1 from public.stock_batches sb where sb.invoice_id = purchase_invoices.id)));
 drop policy if exists stock_batches_select on public.stock_batches;
 drop policy if exists stock_batches_insert on public.stock_batches;
 drop policy if exists stock_batches_update on public.stock_batches;

@@ -36,19 +36,27 @@ export default function PharmacyReportPage() {
 
   useEffect(() => { medicationsRepo.list().then(setMeds).catch(() => {}); }, []);
 
+  // Each load ignores its answer if the filters changed meanwhile, so a slow old reply cannot replace a newer one.
   useEffect(() => {
+    if (tab !== 'dispensed') return;
+    let stale = false;
     const handle = setTimeout(() => {
-      const fail = () => toast({ title: t('Error'), description: t('Could not load the report.'), variant: 'destructive' });
-      if (tab === 'dispensed') {
-        setRows(null);
-        dispensedReport.list({ ...dateFilterRange(date), ...f }).then(setRows).catch(() => { fail(); setRows([]); });
-      } else {
-        setBatches(null);
-        stockBatches.list({ medicationId: f.medicationId || undefined }).then(setBatches).catch(() => { fail(); setBatches([]); });
-      }
+      setRows(null);
+      dispensedReport.list({ ...dateFilterRange(date), ...f }).then(r => { if (!stale) setRows(r); })
+        .catch(() => { if (!stale) { toast({ title: t('Error'), description: t('Could not load the report.'), variant: 'destructive' }); setRows([]); } });
     }, 300);
-    return () => clearTimeout(handle);
+    return () => { stale = true; clearTimeout(handle); };
   }, [tab, date, f, toast, t]);
+
+  // Batches reload only when the tab or the chosen medicine changes; the other filters work on the loaded list.
+  useEffect(() => {
+    if (tab !== 'batches') return;
+    let stale = false;
+    setBatches(null);
+    stockBatches.list({ medicationId: f.medicationId || undefined }).then(b => { if (!stale) setBatches(b); })
+      .catch(() => { if (!stale) { toast({ title: t('Error'), description: t('Could not load the report.'), variant: 'destructive' }); setBatches([]); } });
+    return () => { stale = true; };
+  }, [tab, f.medicationId, toast, t]);
 
   // Batch filters are applied here (the list is small).
   const shownBatches = useMemo(() => (batches ?? []).filter(b => {
@@ -91,7 +99,7 @@ export default function PharmacyReportPage() {
         <div><Label>{t('Expiring on or before')}</Label><Input type="date" value={f.expiringBefore} onChange={e => set({ expiringBefore: e.target.value })} /></div>
         {tab === 'dispensed' && <>
           <div><Label>{t('Patient')}</Label><Input value={f.patient} onChange={e => set({ patient: e.target.value })} /></div>
-          <div><Label>{t('Payment')}</Label><select className={SELECT} value={f.paymentStatus} onChange={e => set({ paymentStatus: e.target.value })}><option value="">{t('All')}</option>{['Paid', 'Unpaid', 'Partially Paid', 'Cancelled'].map(s => <option key={s} value={s}>{t(s)}</option>)}</select></div>
+          <div><Label>{t('Payment')}</Label><select className={SELECT} value={f.paymentStatus} onChange={e => set({ paymentStatus: e.target.value })}><option value="">{t('All')}</option>{['Paid', 'Unpaid', 'Partially Paid'].map(s => <option key={s} value={s}>{t(s)}</option>)}</select></div>
           <div><Label>{t('Drug schedule')}</Label><select className={SELECT} value={f.schedule} onChange={e => set({ schedule: e.target.value })}><option value="">{t('All')}</option>{['OTC', 'H', 'H1', 'H2', 'X'].map(s => <option key={s} value={s}>{s}</option>)}</select></div>
         </>}
       </CardContent></Card>

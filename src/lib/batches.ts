@@ -31,7 +31,9 @@ export function formatExpiry(date: string | null | undefined): string {
   return m ? `${m[2]}/${m[1].slice(2)}` : '';
 }
 
-export const isExpired = (expiry: string, today = new Date()) => expiry < today.toISOString().slice(0, 10);
+// The local calendar date (not the UTC one, which is still yesterday in India until 5:30 am).
+export const localDate = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+export const isExpired = (expiry: string, today = new Date()) => expiry < localDate(today);
 
 // Whole days from today to the expiry (negative once expired).
 export function daysToExpiry(expiry: string, today = new Date()): number {

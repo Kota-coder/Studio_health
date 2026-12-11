@@ -510,7 +510,9 @@ export const vendorBills = {
       const header = fromRow<PurchaseInvoice>(check(await db().from('purchase_invoices').insert(toRow(invoice)).select().single()) as Row);
       const { error } = await db().from('stock_batches').insert(lines.map(l => ({ ...toRow(l), invoice_id: header.id })));
       if (error) {
-        await db().from('purchase_invoices').delete().eq('id', header.id);
+        // Take the empty header back out; if that is refused, say so (it would block the invoice number).
+        const undone = await db().from('purchase_invoices').delete().eq('id', header.id).select('id');
+        if (undone.error || !undone.data?.length) throw new Error(`${friendlyError(error.message)} (Invoice ${header.id} was left without lines; an administrator can delete it.)`);
         throw new Error(friendlyError(error.message));
       }
       return header;
