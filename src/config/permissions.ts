@@ -37,6 +37,8 @@ export const PAGE_ROLES = {
   vendors: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
   // Supplier invoices with their batches (the database enforces the same).
   vendorBills: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
+  // Stock given back by patients (with the refund) and sent back to vendors (with the credit).
+  returns: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
   // What was dispensed from which batch, and stock by batch. The bills in it follow the
   // billing rules in the database; this decides who sees the page.
   pharmacyReport: ["Super Admin", "Admin", "Accounts", "Pharmacist"],

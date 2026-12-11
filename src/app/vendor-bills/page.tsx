@@ -41,7 +41,7 @@ export default function VendorBillsPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('Date')}</TableHead><TableHead>{t('Invoice no.')}</TableHead><TableHead>{t('Vendor')}</TableHead>
-                    <TableHead className="hidden sm:table-cell">{t('Type')}</TableHead><TableHead className="hidden sm:table-cell text-right">{t('Batches')}</TableHead>
+                    <TableHead className="hidden sm:table-cell">{t('Paid on')}</TableHead><TableHead className="hidden sm:table-cell text-right">{t('Batches')}</TableHead>
                     <TableHead className="text-right">{t('Total')}</TableHead><TableHead>{t('Status')}</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -51,7 +51,7 @@ export default function VendorBillsPage() {
                       <TableCell>{formatDate(inv.invoiceDate)}</TableCell>
                       <TableCell><Link className="font-medium underline-offset-2 hover:underline" href={`/vendor-bills/form?id=${inv.id}`}>{inv.invoiceNumber}</Link></TableCell>
                       <TableCell>{inv.vendorName}</TableCell>
-                      <TableCell className="hidden sm:table-cell">{t(inv.billType)}</TableCell>
+                      <TableCell className="hidden sm:table-cell">{inv.paymentStatus === 'Paid' && inv.paidOn ? formatDate(inv.paidOn) : '—'}</TableCell>
                       <TableCell className="hidden sm:table-cell text-right">{inv.batchCount ?? 0}</TableCell>
                       <TableCell className="text-right">{formatINR(inv.totalAmount)}</TableCell>
                       <TableCell><Badge variant={inv.paymentStatus === 'Paid' ? 'secondary' : 'outline'}>{t(inv.paymentStatus)}</Badge></TableCell>

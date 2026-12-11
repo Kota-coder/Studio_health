@@ -23,17 +23,22 @@ import { usePaymentMethods } from '@/hooks/use-payment-methods';
 import { FEE_ROLES } from '@/config/permissions';
 import {
   materials as materialsRepo, medications as medicationsRepo, patients as patientsRepo, payments as paymentsRepo,
-  referringDoctors as referringDoctorsRepo, staff as staffRepo, vendors as vendorsRepo,
+  pharmacyReturns as returnsRepo, referringDoctors as referringDoctorsRepo, staff as staffRepo, vendorBills as vendorBillsRepo,
+  vendors as vendorsRepo,
 } from '@/lib/data';
 import { formatDate, formatINR, patientDisplayId, toDMY } from '@/lib/format';
 import { methodChoices } from '@/types/paymentMethod';
 import type { Payment, PaymentType } from '@/types/payment';
+import type { PurchaseInvoice } from '@/types/vendorBill';
+import type { PharmacyReturn } from '@/types/pharmacyReturn';
 import type { AuditLogEntry, Patient } from '@/types/patient';
 import type { ReferringDoctor } from '@/types/referringDoctor';
 import type { StaffMember } from '@/types/staff';
 import type { Vendor } from '@/types/vendor';
 
-const PAYMENT_TYPES: PaymentType[] = ['Referral/CC', 'Material', 'Pharmacy', 'Salary', 'Doctor Fee', 'Other'];
+const PAYMENT_TYPES: PaymentType[] = ['Referral/CC', 'Material', 'Pharmacy', 'Vendor Bills', 'Salary', 'Doctor Fee', 'Other'];
+// Who may settle vendor invoices (the same people who can open them).
+const VENDOR_BILL_ROLES = ['Super Admin', 'Admin', 'Accounts'];
 const FEE_PAYMENT_TYPES: PaymentType[] = ['Doctor Fee', 'Referral/CC'];
 
 // The lists each payment type needs; loaded only when that type is chosen.
@@ -65,6 +70,7 @@ function listsFor(type: PaymentType, isEditMode: boolean): ListKey[] {
     case 'Salary': return ['staff'];
     case 'Pharmacy': return ['vendors', 'medications'];
     case 'Material': return ['vendors', 'materials'];
+    case 'Vendor Bills': return ['vendors'];
     default: return [];
   }
 }
@@ -110,6 +116,17 @@ export default function PaymentFormPage() {
   const [originalPatientIds, setOriginalPatientIds] = useState<number[]>([]);
   // Doctor Fee (new payment): the doctor's cases whose fee is still unpaid.
   const [unpaidDoctorCases, setUnpaidDoctorCases] = useState<Patient[]>([]);
+
+  // Vendor Bills: the vendor's unpaid invoices and unused returns credits, and which are ticked.
+  const [vendorInvoices, setVendorInvoices] = useState<PurchaseInvoice[]>([]);
+  const [vendorCredits, setVendorCredits] = useState<PharmacyReturn[]>([]);
+  const [invoiceIds, setInvoiceIds] = useState<string[]>([]);
+  const [creditIds, setCreditIds] = useState<string[]>([]);
+  // What this payment already covered (editing): kept visible and ticked.
+  const [originalInvoiceIds, setOriginalInvoiceIds] = useState<string[]>([]);
+  const [originalCreditIds, setOriginalCreditIds] = useState<string[]>([]);
+  const presetInvoiceId = searchParams.get('vendorBill');
+  const presetDone = useRef(false);
 
   const [lists, setLists] = useState<Lists>({});
   const requested = useRef(new Set<ListKey>());
@@ -157,6 +174,10 @@ export default function PaymentFormPage() {
       setAuditLog(payment.auditLog || []);
       setSelectedPatientIds(payment.associatedPatientIds || []);
       setOriginalPatientIds(payment.associatedPatientIds || []);
+      setInvoiceIds(payment.purchaseInvoiceIds ?? []);
+      setOriginalInvoiceIds(payment.purchaseInvoiceIds ?? []);
+      setCreditIds(payment.appliedReturnIds ?? []);
+      setOriginalCreditIds(payment.appliedReturnIds ?? []);
       if (payment.payeeType === 'ReferringDoctor' || payment.payeeType === 'StaffMember') setPayeeId(String(payment.payeeId ?? ''));
       else if (payment.payeeType === 'Vendor' && payment.payeeId) setVendorId(String(payment.payeeId));
       else if (payment.payeeName) setPayeeName(payment.payeeName);
@@ -164,6 +185,40 @@ export default function PaymentFormPage() {
     });
     return () => { cancelled = true; };
   }, [paymentIdToEdit, router, toast]);
+
+  // Coming from a vendor bill ("Pay from Payments"): start on Vendor Bills with that invoice ticked.
+  useEffect(() => {
+    if (!presetInvoiceId || isEditMode || presetDone.current) return;
+    presetDone.current = true;
+    vendorBillsRepo.get(presetInvoiceId).then(invoice => {
+      if (!invoice?.vendorId) return;
+      setPaymentType('Vendor Bills');
+      setVendorId(invoice.vendorId);
+      setInvoiceIds([invoice.id]);
+    }).catch(error => console.error('Could not load the vendor bill', error));
+  }, [presetInvoiceId, isEditMode]);
+
+  // Vendor Bills: load the chosen vendor's unpaid invoices and credits.
+  useEffect(() => {
+    if (paymentType !== 'Vendor Bills' || !vendorId) { setVendorInvoices([]); setVendorCredits([]); return; }
+    let cancelled = false;
+    Promise.all([vendorBillsRepo.unpaidFor(vendorId, originalInvoiceIds), returnsRepo.creditsFor(vendorId, originalCreditIds)])
+      .then(([invoices, credits]) => { if (!cancelled) { setVendorInvoices(invoices); setVendorCredits(credits); } })
+      .catch(error => console.error("Could not load the vendor's invoices", error));
+    return () => { cancelled = true; };
+  }, [paymentType, vendorId, originalInvoiceIds, originalCreditIds]);
+
+  // New vendor payments: the amount is the ticked invoices less the ticked credits, and says what it covers.
+  useEffect(() => {
+    if (isEditMode || paymentType !== 'Vendor Bills') return;
+    const owed = vendorInvoices.filter(i => invoiceIds.includes(i.id)).reduce((sum, i) => sum + i.totalAmount, 0);
+    const credit = vendorCredits.filter(c => creditIds.includes(c.id)).reduce((sum, c) => sum + c.amount, 0);
+    const net = owed - credit;
+    setAmount(net > 0 ? net.toFixed(2) : '');
+    const names = vendorInvoices.filter(i => invoiceIds.includes(i.id)).map(i => i.invoiceNumber);
+    setDescription(prev => (!prev.trim() || prev.startsWith('Vendor bills: ')
+      ? (names.length ? `Vendor bills: ${names.join(', ')}` : '') : prev));
+  }, [isEditMode, paymentType, vendorInvoices, vendorCredits, invoiceIds, creditIds]);
 
   // Referral fee for a patient: their own fee, else the referring doctor's default.
   const referralFeeFor = useCallback((patient: Patient) => {
@@ -217,6 +272,7 @@ export default function PaymentFormPage() {
   const isPurchase = paymentType === 'Pharmacy' || paymentType === 'Material';
   const catalog = (paymentType === 'Pharmacy' ? lists.medications : paymentType === 'Material' ? lists.materials : undefined) ?? [];
   const itemsDecideAmount = isPurchase && lines.length > 0;
+  const isVendorBills = paymentType === 'Vendor Bills';
   const amountReadOnly = itemsDecideAmount || paymentType === 'Doctor Fee';
   const shownAmount = itemsDecideAmount ? lineTotal(lines).toFixed(2) : amount;
 
@@ -227,6 +283,8 @@ export default function PaymentFormPage() {
     setVendorId('');
     setSelectedPatientIds([]);
     setLines([]);
+    setInvoiceIds([]);
+    setCreditIds([]);
   };
 
   const togglePatient = (patientId: number, checked: boolean | string) =>
@@ -264,6 +322,11 @@ export default function PaymentFormPage() {
       if (!member) return invalid(paymentType === 'Doctor Fee' ? 'Choose the doctor being paid' : 'Choose the staff member');
       if (paymentType === 'Doctor Fee' && !isEditMode && selectedPatientIds.length === 0) return invalid('Select at least one case to pay for');
       payee = { payeeId: member.id, payeeName: member.name, payeeType: 'StaffMember' };
+    } else if (isVendorBills) {
+      const vendor = lists.vendors?.find(v => v.id === vendorId);
+      if (!vendor) return invalid('Choose the vendor');
+      if (invoiceIds.length === 0) return invalid('Tick the invoices this payment settles');
+      payee = { payeeId: vendor.id, payeeName: vendor.name, payeeType: 'Vendor' };
     } else if (isPurchase) {
       const vendor = lists.vendors?.find(v => v.id === vendorId);
       if (!vendor) return invalid('Choose the vendor');
@@ -284,6 +347,8 @@ export default function PaymentFormPage() {
       transactionId: transactionId.trim() || undefined,
       notes: notes.trim() || undefined,
       associatedPatientIds: isFee ? selectedPatientIds : undefined,
+      purchaseInvoiceIds: isVendorBills ? invoiceIds : undefined,
+      appliedReturnIds: isVendorBills ? creditIds : undefined,
       purchasedMedications: paymentType === 'Pharmacy'
         ? lines.map(({ itemId, name, ...rest }) => ({ medicationId: itemId, medicationName: name, ...rest })) : undefined,
       purchasedMaterials: paymentType === 'Material'
@@ -294,6 +359,7 @@ export default function PaymentFormPage() {
       ? `Payment ${paymentIdToEdit} details updated. Amount: ${formatINR(finalAmount)}.`
       : `New payment recorded for ${payee.payeeName || 'N/A'}. Amount: ${formatINR(finalAmount)}.`;
     if (paymentType === 'Referral/CC' && selectedPatientIds.length > 0) auditDetails += ` Associated patients count: ${selectedPatientIds.length}.`;
+    if (isVendorBills) auditDetails += ` Settles ${invoiceIds.length} invoice${invoiceIds.length === 1 ? '' : 's'}${creditIds.length ? ` less ${creditIds.length} returns credit${creditIds.length === 1 ? '' : 's'}` : ''}.`;
     if (isPurchase && lines.length > 0) auditDetails += ` ${paymentType === 'Pharmacy' ? 'Pharmacy' : 'Material'} items listed: ${lines.length}.`;
 
     setIsSaving(true);
@@ -332,7 +398,8 @@ export default function PaymentFormPage() {
 
   const typeOptions = PAYMENT_TYPES
     .filter(type => !FEE_PAYMENT_TYPES.includes(type) || FEE_ROLES.includes(currentUser.role) || paymentType === type)
-    .filter(type => paymentType === type || ((type !== 'Doctor Fee' || isOn('doctorFees')) && (type !== 'Referral/CC' || isOn('referralFees'))));
+    .filter(type => paymentType === type || ((type !== 'Doctor Fee' || isOn('doctorFees')) && (type !== 'Referral/CC' || isOn('referralFees'))))
+    .filter(type => type !== 'Vendor Bills' || paymentType === type || (VENDOR_BILL_ROLES.includes(currentUser.role) && isOn('vendorBills')));
 
   return (
     <PageBody width="narrow">
@@ -468,11 +535,11 @@ export default function PaymentFormPage() {
             </div>
           )}
 
-          {isPurchase && (
+          {(isPurchase || isVendorBills) && (
             <div>
               <Label htmlFor="vendorPayee">Vendor *</Label>
               <div className="flex items-center gap-2">
-                <Select onValueChange={setVendorId} value={vendorId}>
+                <Select onValueChange={value => { setVendorId(value); setInvoiceIds([]); setCreditIds([]); }} value={vendorId} disabled={isEditMode && isVendorBills}>
                   <SelectTrigger id="vendorPayee" className="min-w-0 flex-grow"><SelectValue placeholder={lists.vendors ? 'Select vendor' : t('Loading...')} /></SelectTrigger>
                   <SelectContent>
                     {lists.vendors?.length ? lists.vendors.map(vendor => <SelectItem key={vendor.id} value={vendor.id}>{vendor.name}</SelectItem>)
@@ -497,6 +564,43 @@ export default function PaymentFormPage() {
             <Label htmlFor="description">Description * (reason for payment)</Label>
             <Textarea id="description" value={description} onChange={e => setDescription(e.target.value)} placeholder="e.g., Payment for Jan referral, Office supplies purchase, Pharmacy Order #123" />
           </div>
+
+          {isVendorBills && vendorId && (
+            <Card className="bg-muted/50 p-4">
+              <CardHeader className="mb-3 p-0"><CardTitle className="text-base">{t('Invoices this payment settles')}</CardTitle></CardHeader>
+              <CardContent className="space-y-2 p-0">
+                {vendorInvoices.length === 0 && <p className="text-sm text-muted-foreground">{t('No unpaid invoices for this vendor.')}</p>}
+                {vendorInvoices.map(invoice => (
+                  <label key={invoice.id} className="flex cursor-pointer items-start gap-3 rounded-md border bg-background p-3 text-sm">
+                    <Checkbox checked={invoiceIds.includes(invoice.id)} disabled={isEditMode}
+                      onCheckedChange={checked => setInvoiceIds(prev => (checked ? [...prev, invoice.id] : prev.filter(id => id !== invoice.id)))} />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-medium">{invoice.invoiceNumber}</span>
+                      <span className="block text-xs text-muted-foreground">{formatDate(invoice.invoiceDate, 'dd/MM/yyyy')}</span>
+                    </span>
+                    <span className="shrink-0 font-medium">{formatINR(invoice.totalAmount)}</span>
+                  </label>
+                ))}
+                {vendorCredits.length > 0 && (
+                  <div className="pt-2">
+                    <p className="mb-2 text-sm font-medium">{t('Credit for stock sent back (deducted from this payment)')}</p>
+                    {vendorCredits.map(credit => (
+                      <label key={credit.id} className="mb-2 flex cursor-pointer items-start gap-3 rounded-md border bg-background p-3 text-sm">
+                        <Checkbox checked={creditIds.includes(credit.id)} disabled={isEditMode}
+                          onCheckedChange={checked => setCreditIds(prev => (checked ? [...prev, credit.id] : prev.filter(id => id !== credit.id)))} />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium">{credit.id}</span>
+                          <span className="block text-xs text-muted-foreground">{formatDate(credit.returnDate, 'dd/MM/yyyy')} · {credit.reason}</span>
+                        </span>
+                        <span className="shrink-0 font-medium">− {formatINR(credit.amount)}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {isEditMode && <p className="text-xs text-muted-foreground">{t('To change what a payment covers, delete it and record it again.')}</p>}
+              </CardContent>
+            </Card>
+          )}
 
           {isPurchase && (
             <Card className="bg-muted/50 p-4">

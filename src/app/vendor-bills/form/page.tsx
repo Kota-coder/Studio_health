@@ -75,8 +75,6 @@ function VendorBillForm() {
   const [licences, setLicences] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(localDate());
-  const [billType, setBillType] = useState<'Cash' | 'Credit'>('Credit');
-  const [paid, setPaid] = useState(false);
   const [discount, setDiscount] = useState('');
   const [printedTotal, setPrintedTotal] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
@@ -106,7 +104,6 @@ function VendorBillForm() {
     setGstin(scan.vendorGstin || vendor?.gstin || ''); setLicences(scan.vendorDrugLicences || vendor?.drugLicenceNumbers || '');
     if (scan.invoiceNumber) setInvoiceNumber(scan.invoiceNumber);
     if (scan.invoiceDate) setInvoiceDate(scan.invoiceDate);
-    if (scan.billType) setBillType(scan.billType);
     setDiscount(scan.discountAmount ? String(scan.discountAmount) : ''); setPrintedTotal(scan.totalAmount);
     setLines(scan.lines.map((l, i) => ({
       key: i + 1, medicationId: matchMedicine(l.productName, meds), productName: l.productName, hsnCode: l.hsnCode, pack: l.pack, manufacturer: l.manufacturer, batchNo: l.batchNo,
@@ -135,7 +132,7 @@ function VendorBillForm() {
     try {
       const inv = await vendorBills.create({
         vendorId: vendorId || undefined, vendorName: vendorName.trim(), vendorGstin: gstin.trim(), vendorDrugLicences: licences.trim(),
-        invoiceNumber: invoiceNumber.trim(), invoiceDate, billType, paymentStatus: paid ? 'Paid' : 'Unpaid', paidOn: paid ? invoiceDate : undefined,
+        invoiceNumber: invoiceNumber.trim(), invoiceDate, billType: 'Credit', paymentStatus: 'Unpaid', // paid later, from Payments
         ...totals, notes: notes.trim() || undefined, attachments: [],
       }, lines.map(l => ({
         medicationId: l.medicationId, productName: l.productName.trim() || meds.find(m => m.id === l.medicationId)?.name || '', hsnCode: l.hsnCode.trim(), manufacturer: l.manufacturer.trim(), pack: l.pack.trim(),
@@ -162,9 +159,9 @@ function VendorBillForm() {
   if (saved) return (
     <PageBody>
       <PageHeader icon={PackagePlus} back={{ href: '/vendor-bills', label: t('Vendor Bills') }} title={`${saved.vendorName} · ${saved.invoiceNumber}`}
-        description={`${saved.invoiceDate} · ${t(saved.billType)} · ${t(saved.paymentStatus)}${saved.vendorGstin ? ` · GSTIN ${saved.vendorGstin}` : ''}`}
+        description={`${saved.invoiceDate} · ${t(saved.paymentStatus)}${saved.paymentStatus === 'Paid' && saved.paidOn ? ` ${saved.paidOn}` : ''}${saved.vendorGstin ? ` · GSTIN ${saved.vendorGstin}` : ''}`}
         actions={<>
-          {saved.paymentStatus === 'Unpaid' && <Button variant="outline" onClick={async () => { try { await vendorBills.markPaid(saved.id, localDate()); setSaved(await vendorBills.get(saved.id)); } catch (e) { toast({ title: t('Could not update'), description: e instanceof Error ? e.message : undefined, variant: 'destructive' }); } }}>{t('Mark paid')}</Button>}
+          {saved.paymentStatus === 'Unpaid' && <Button variant="outline" asChild><Link href={`/payments/form?vendorBill=${saved.id}`}>{t('Pay from Payments')}</Link></Button>}
           <Button variant="outline" onClick={remove}><Trash2 className="mr-2 h-4 w-4" />{t('Delete')}</Button>
         </>} />
       <Card><CardContent className="overflow-x-auto pt-6">
@@ -211,9 +208,7 @@ function VendorBillForm() {
           </div>
           <div><Label>{t('Invoice no.')} *</Label><Input value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} /></div>
           <div><Label>{t('Invoice date')}</Label><Input type="date" value={invoiceDate} onChange={e => setInvoiceDate(e.target.value)} /></div>
-          <div><Label>{t('Type')}</Label>
-            <select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={billType} onChange={e => setBillType(e.target.value as 'Cash' | 'Credit')}><option value="Cash">{t('Cash')}</option><option value="Credit">{t('Credit')}</option></select></div>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={paid} onChange={e => setPaid(e.target.checked)} /> {t('Already paid to the vendor')}</label>
+          <p className="text-sm text-muted-foreground md:col-span-2">{t('Paying the vendor is done in Payments (type: Vendor Bills), where the method of payment is recorded.')}</p>
         </CardContent>
       </Card>
       <Card>
@@ -230,7 +225,7 @@ function VendorBillForm() {
                     <Button type="button" variant="ghost" size="icon" aria-label={t('Remove line')} disabled={lines.length === 1} onClick={() => setLines(ls => ls.filter(x => x.key !== l.key))}><Trash2 className="h-4 w-4" /></Button></div>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="sm:col-span-2"><Label className="text-xs">{t('Pharmacy item')} *</Label>
-                      <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={l.medicationId} onChange={e => setLine(l.key, { medicationId: e.target.value })}>
+                      <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={l.medicationId} onChange={e => { const med = meds.find(m => m.id === e.target.value); setLine(l.key, { medicationId: e.target.value, ...(med?.manufacturer && !l.manufacturer ? { manufacturer: med.manufacturer } : {}), ...(med?.hsnCode && !l.hsnCode ? { hsnCode: med.hsnCode } : {}) }); }}>
                         <option value="">{t('Choose…')}</option>{meds.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
                     <div className="sm:col-span-2">{field('productName', 'Printed name')}</div>
                     {field('manufacturer', 'Manufacturer')}{field('hsnCode', 'HSN')}{field('pack', 'Pack')}{field('mrp', 'MRP', { decimal: true })}

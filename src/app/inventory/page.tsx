@@ -109,8 +109,8 @@ export default function InventoryPage() {
   const exportCsv = () => {
     const period = describeDateFilter(dateFilter);
     downloadCsv([
-      ['Type', 'Item', 'Category', 'Unit', 'On hand', 'Refill at', 'Status', 'Cost per unit', 'Value', `In (${period})`, `Out (${period})`],
-      ...shown.map(i => [i.kind === 'pharmacy' ? 'Pharmacy' : 'Material', i.name, i.category, i.unit, formatQty(i.onHand), i.reorderLevel != null ? formatQty(i.reorderLevel) : '',
+      ['Type', 'Item', 'Category', 'Unit', 'On hand', 'Refill at', 'Keep up to', 'Status', 'Cost per unit', 'Value', `In (${period})`, `Out (${period})`],
+      ...shown.map(i => [i.kind === 'pharmacy' ? 'Pharmacy' : 'Material', i.name, i.category, i.unit, formatQty(i.onHand), i.reorderLevel != null ? formatQty(i.reorderLevel) : '', i.maxLevel != null ? formatQty(i.maxLevel) : '',
         STATUS_LABELS[stockStatus(i)], i.unitCost.toFixed(2), stockValue(i).toFixed(2), formatQty(i.qtyIn), formatQty(i.qtyOut)]),
     ], `inventory_${format(new Date(), 'yyyy-MM-dd')}.csv`);
   };

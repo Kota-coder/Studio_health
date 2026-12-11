@@ -29,6 +29,7 @@ import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
 export type PatientMatch = Pick<Patient, 'id' | 'firstName' | 'lastName' | 'dateOfBirth' | 'mobileNumber' | 'gender'> & { reason: 'mobile' | 'name' };
 import type { BillItem, BillItemBatch } from '@/types/billing';
 import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
+import type { NewPharmacyReturn, PharmacyReturn, PharmacyReturnLine, ReturnKind } from '@/types/pharmacyReturn';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import { toDMY } from '@/lib/format';
 import { categoryForService } from '@/lib/pricing';
@@ -620,8 +621,11 @@ export const vendorBills = {
       throw e;
     } finally { invalidate('summary:'); }
   },
-  async markPaid(id: string, paidOn: string): Promise<void> {
-    check(await db().from('purchase_invoices').update({ payment_status: 'Paid', paid_on: paidOn }).eq('id', id));
+  // A vendor's invoices still to be paid (paid ones are settled from Payments, which marks them).
+  async unpaidFor(vendorId: string, alsoIds: string[] = []): Promise<PurchaseInvoice[]> {
+    const rows = check(await db().from('purchase_invoices').select('*').eq('vendor_id', vendorId).order('invoice_date')) as Row[];
+    return rows.map(r => ({ ...fromRow<PurchaseInvoice>(r), attachments: (r.attachments as string[]) ?? [] }))
+      .filter(i => i.paymentStatus === 'Unpaid' || alsoIds.includes(i.id));
   },
   // Removing an invoice takes its batches back out of stock (fails if any was already dispensed).
   async remove(id: string): Promise<void> {
@@ -636,6 +640,54 @@ export const stockBatches = {
     if (opts.medicationId) query = query.eq('medication_id', opts.medicationId);
     if (opts.inStockOnly) query = query.gt('remaining', 0);
     return (check(await query) as Row[]).map(r => fromRow<BatchStock>(r));
+  },
+};
+
+// Returns: stock given back by a patient or sent back to a vendor (see src/types/pharmacyReturn.ts).
+export const pharmacyReturns = {
+  async list(filter: DateRange & { kind?: ReturnKind } = {}): Promise<PharmacyReturn[]> {
+    let q = db().from('pharmacy_returns').select('*, pharmacy_return_lines(*, medications(name), stock_batches(batch_no, expiry_date))')
+      .order('return_date', { ascending: false }).order('created_at', { ascending: false });
+    if (filter.from) q = q.gte('return_date', filter.from);
+    if (filter.to) q = q.lte('return_date', filter.to);
+    if (filter.kind) q = q.eq('kind', filter.kind);
+    return (check(await q) as Row[]).map(row => {
+      const { pharmacyReturnLines, ...rest } = fromRow<Row & { pharmacyReturnLines?: Row[] }>(row);
+      const lines = (pharmacyReturnLines ?? []).map(l => {
+        const { medications: med, stockBatches: batch, ...line } = fromRow<Row & { medications?: { name: string }; stockBatches?: { batchNo: string; expiryDate: string } }>(l);
+        return { ...(line as unknown as PharmacyReturnLine), quantity: Number(line.quantity), unitAmount: Number(line.unitAmount), medicationName: med?.name, batchNo: batch?.batchNo, expiryDate: batch?.expiryDate };
+      });
+      return { ...(rest as unknown as PharmacyReturn), amount: Number(rest.amount), lines };
+    });
+  },
+  // Records the return with its lines in one step; stock moves, and a patient refund becomes a payment.
+  async record(input: NewPharmacyReturn): Promise<string> {
+    try {
+      const { lines, ...header } = input;
+      return check(await db().rpc('record_pharmacy_return', { header, lines })) as string;
+    } finally { invalidate('summary:'); }
+  },
+  async remove(id: string): Promise<void> {
+    try { checkDeleted(await db().from('pharmacy_returns').delete().eq('id', id).select('id')); } finally { invalidate('summary:'); }
+  },
+  // Stock returned to a vendor that no payment has deducted yet.
+  async creditsFor(vendorId: string, alsoIds: string[] = []): Promise<PharmacyReturn[]> {
+    const rows = check(await db().from('pharmacy_returns').select('*').eq('kind', 'Vendor').eq('vendor_id', vendorId).order('return_date')) as Row[];
+    return rows.map(r => ({ ...fromRow<PharmacyReturn>(r), amount: Number(r.amount) }))
+      .filter(r => !r.creditPaymentId || alsoIds.includes(r.id));
+  },
+  // What was given on one pharmacy bill, with what has already come back (to choose what to return).
+  async givenOnBill(billId: string): Promise<DispensedRow[]> {
+    const rows = check(await db().from('pharmacy_dispensed_report').select('*').eq('bill_id', billId).order('medicine')) as Row[];
+    return rows.map(r => fromRow<DispensedRow>(r));
+  },
+  // Pharmacy bills to return against: newest first, filtered by name or code.
+  async findBills(term: string): Promise<Array<{ id: string; billingCode?: string; patientName: string; billDate: string }>> {
+    const like = `%${term.trim().replace(/[%,()]/g, ' ')}%`;
+    let q = db().from('bills').select('id, billing_code, patient_name, bill_date').eq('bill_type', 'Pharmacy').neq('payment_status', 'Cancelled')
+      .order('created_at', { ascending: false }).limit(15);
+    if (term.trim()) q = q.or(`patient_name.ilike.${like},billing_code.ilike.${like},id.ilike.${like}`);
+    return (check(await q) as Row[]).map(r => fromRow<{ id: string; billingCode?: string; patientName: string; billDate: string }>(r));
   },
 };
 

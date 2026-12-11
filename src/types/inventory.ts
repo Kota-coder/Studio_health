@@ -4,7 +4,7 @@ export type InventoryKind = 'pharmacy' | 'material';
 
 // How stock changed. purchase and dispensed come from payments and pharmacy bills; the
 // others are entered on the Inventory page.
-export type StockReason = 'purchase' | 'received' | 'opening' | 'dispensed' | 'used' | 'expired' | 'adjustment';
+export type StockReason = 'purchase' | 'received' | 'opening' | 'dispensed' | 'used' | 'expired' | 'adjustment' | 'patient_return' | 'vendor_return';
 
 export interface InventoryItem {
   kind: InventoryKind;
@@ -13,6 +13,7 @@ export interface InventoryItem {
   unit: string;
   category: string;
   reorderLevel: number | null;
+  maxLevel?: number | null; // pharmacy items: the most to keep
   onHand: number;
   unitCost: number; // average purchase price per unit (list price if never bought at a recorded price)
   costFromList: boolean;
@@ -30,7 +31,7 @@ export interface StockMovement {
   quantity: number; // out is negative
   unitCost: number | null;
   reason: StockReason;
-  sourceType: 'bill' | 'payment' | null;
+  sourceType: 'bill' | 'payment' | 'invoice' | 'return' | null;
   sourceId: string | null;
   movedOn: string; // yyyy-MM-dd
   note: string | null;

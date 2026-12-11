@@ -85,4 +85,7 @@ export interface DispensedRow {
   supplier?: string;
   invoiceNumber?: string;
   invoiceDate?: string;
+  unitCost?: number | null; // what the batch cost us per unit
+  costAmount?: number | null; // unit cost x quantity given (empty when no batch was recorded)
+  returnedQuantity?: number; // brought back by the patient
 }
