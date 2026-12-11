@@ -63,7 +63,7 @@ export default function VisitPrint() {
         <div className="flex flex-wrap justify-between gap-2">
           <div>
             <p className="text-lg font-semibold">{visit.name}</p>
-            <p className="text-sm">{[visit.age != null ? `${visit.age} years` : '', visit.gender, visit.mobileNumber].filter(Boolean).join(' · ')}</p>
+            <p className="text-sm">{[visit.age != null ? `${visit.age} years` : '', visit.dateOfBirth ? `DOB ${formatDate(visit.dateOfBirth)}` : '', visit.gender, visit.mobileNumber].filter(Boolean).join(' · ')}</p>
           </div>
           <div className="text-right text-sm">
             <p>{formatDate(visit.visitDate)}</p>

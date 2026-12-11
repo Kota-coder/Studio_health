@@ -9,18 +9,19 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { camps as campsRepo, quickVisits as visitsRepo } from '@/lib/data';
+import { camps as campsRepo, quickVisits as visitsRepo, vitalTemplates as templatesRepo } from '@/lib/data';
 import { formatDate } from '@/lib/format';
-import type { Camp } from '@/types/quickVisit';
+import type { Camp, VitalTemplate } from '@/types/quickVisit';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
-const EMPTY = { name: '', campDate: today(), place: '', notes: '', active: true };
+const EMPTY = { name: '', campDate: today(), place: '', notes: '', active: true, template: 'none' };
 
 // Check-up camps outside the hospital: name, date and place, and how many people each one saw.
 // Access and the feature switch are checked by PageGuard (src/config/navigation.ts).
@@ -29,13 +30,15 @@ export default function CampsPage() {
   const { toast } = useToast();
   const [camps, setCamps] = useState<Camp[] | null>(null);
   const [counts, setCounts] = useState<Map<string, number>>(new Map());
+  const [templates, setTemplates] = useState<VitalTemplate[]>([]);
   const [editing, setEditing] = useState<{ id: string | null } | null>(null);
   const [form, setForm] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
     try {
-      const [c, n] = await Promise.all([campsRepo.list(), visitsRepo.campCounts()]);
+      const [c, n, tpl] = await Promise.all([campsRepo.list(), visitsRepo.campCounts(), templatesRepo.list().catch(() => [] as VitalTemplate[])]);
+      setTemplates(tpl);
       setCamps([...c].sort((a, b) => b.campDate.localeCompare(a.campDate)));
       setCounts(n);
     } catch {
@@ -46,14 +49,14 @@ export default function CampsPage() {
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
   const open = (camp?: Camp) => {
-    setForm(camp ? { name: camp.name, campDate: camp.campDate, place: camp.place ?? '', notes: camp.notes ?? '', active: camp.active } : { ...EMPTY, campDate: today() });
+    setForm(camp ? { name: camp.name, campDate: camp.campDate, place: camp.place ?? '', notes: camp.notes ?? '', active: camp.active, template: camp.vitalTemplateId ?? 'none' } : { ...EMPTY, campDate: today() });
     setEditing({ id: camp?.id ?? null });
   };
 
   const save = async () => {
     if (!form.name.trim()) { toast({ title: t('Check the form'), description: t('Camp name is required.'), variant: 'destructive' }); return; }
     if (!form.campDate) { toast({ title: t('Check the form'), description: t('Camp date is required.'), variant: 'destructive' }); return; }
-    const data = { name: form.name.trim(), campDate: form.campDate, place: form.place.trim() || undefined, notes: form.notes.trim() || undefined, active: form.active };
+    const data = { name: form.name.trim(), campDate: form.campDate, place: form.place.trim() || undefined, notes: form.notes.trim() || undefined, active: form.active, vitalTemplateId: form.template === 'none' ? null : form.template };
     setSaving(true);
     try {
       if (editing?.id) await campsRepo.update(editing.id, data);
@@ -84,7 +87,7 @@ export default function CampsPage() {
                   <div className="min-w-0">
                     <p className="font-medium">{camp.name} {!camp.active && <Badge variant="secondary" className="ml-1">{t('Closed')}</Badge>}</p>
                     <p className="text-sm text-muted-foreground">{[formatDate(camp.campDate), camp.place].filter(Boolean).join(' · ')}</p>
-                    <p className="text-sm">{t('Seen')}: <strong>{counts.get(camp.id) ?? 0}</strong></p>
+                    <p className="text-sm">{t('Seen')}: <strong>{counts.get(camp.id) ?? 0}</strong>{camp.vitalTemplateId && templates.some(x => x.id === camp.vitalTemplateId) ? <span className="text-muted-foreground"> · {templates.find(x => x.id === camp.vitalTemplateId)?.name}</span> : null}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {camp.active && (
@@ -120,6 +123,19 @@ export default function CampsPage() {
                 <Input id="campPlace" value={form.place} onChange={e => setForm(f => ({ ...f, place: e.target.value }))} placeholder="e.g., Community hall" />
               </div>
             </div>
+            {templates.length > 0 && (
+              <div>
+                <Label>{t('Vitals template')}</Label>
+                <Select value={form.template} onValueChange={v => setForm(f => ({ ...f, template: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t('None (all vitals)')}</SelectItem>
+                    {templates.filter(x => x.active || x.id === form.template).map(x => <SelectItem key={x.id} value={x.id}>{x.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-muted-foreground">{t('The visit form starts with these vitals for this camp. It can still be changed per visit.')}</p>
+              </div>
+            )}
             <div>
               <Label htmlFor="campNotes">{t('Notes')}</Label>
               <Textarea id="campNotes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />

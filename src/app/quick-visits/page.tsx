@@ -80,9 +80,9 @@ function QuickVisitsList() {
   };
 
   const exportCsv = () => downloadCsv([
-    ['Date', 'Type', 'Camp', 'Name', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Other vitals', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Admitted as patient', 'Recorded by'],
+    ['Date', 'Type', 'Camp', 'Name', 'Date of birth', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Other vitals', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Admitted as patient', 'Recorded by'],
     ...rows.map(v => [
-      v.visitDate, v.visitType, v.campId ? campName.get(v.campId) ?? '' : '', v.name, v.age ?? '', v.gender ?? '', v.mobileNumber ?? '',
+      v.visitDate, v.visitType, v.campId ? campName.get(v.campId) ?? '' : '', v.name, v.dateOfBirth ?? '', v.age ?? '', v.gender ?? '', v.mobileNumber ?? '',
       v.bpSystolic != null && v.bpDiastolic != null ? `${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse ?? '', v.temperatureF ?? '', v.spo2 ?? '', v.weightKg ?? '', v.heightCm ?? '',
       v.bloodSugar ?? '', v.sugarType ?? '', v.ecgResult, v.ecgNotes ?? '', v.tests.map(x => x.name).join('; '), vitalFlags(v).map(x => x.label).join('; '),
       (v.customVitals ?? []).map(c => `${c.name} ${c.value}${c.unit ? ` ${c.unit}` : ''}`).join('; '),

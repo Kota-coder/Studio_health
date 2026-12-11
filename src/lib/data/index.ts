@@ -22,7 +22,7 @@ import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
-import type { Camp, QuickVisit, VitalType } from '@/types/quickVisit';
+import type { Camp, QuickVisit, VitalTemplate, VitalType } from '@/types/quickVisit';
 import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
 
 // A patient who may be the person on a quick visit, and why (same mobile number or same name).
@@ -70,6 +70,7 @@ function checkDeleted(result: { data: unknown; error: { message: string } | null
 const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/vendors_name_idx/, 'A vendor with this name already exists.'],
   [/vital_types_name_idx/, 'A vital with this name already exists.'],
+  [/vital_templates_name_idx/, 'A vitals template with this name already exists.'],
   [/vendors_gstin_idx/, 'Another vendor already has this GSTIN.'],
   [/medications_name_idx/, 'A medicine with this name and unit already exists.'],
   [/materials_name_idx/, 'A material with this name already exists.'],
@@ -203,6 +204,12 @@ const vitalFromRow = (v: VitalType): VitalType => ({ ...v, normalLow: numberOrNu
 export const vitalTypes = {
   ...vitalTable,
   async list(): Promise<VitalType[]> { return (await vitalTable.list()).map(vitalFromRow); },
+};
+// Named sets of vitals ("Cardiac camp"): which of the fixed and extra vitals a visit asks for.
+const vitalTemplateTable = table<VitalTemplate>('vital_templates', 'sort_order', ['created_at'], REFERENCE_TTL);
+export const vitalTemplates = {
+  ...vitalTemplateTable,
+  async list(): Promise<VitalTemplate[]> { return (await vitalTemplateTable.list()).map(v => ({ ...v, vitals: v.vitals ?? [], sortOrder: Number(v.sortOrder ?? 0) })); },
 };
 // Insurance claims: what is claimed from an insurer or scheme such as Aarogyasri, and what came back.
 // Changing a claim's status updates the bills it covers, so their summaries are read again.
