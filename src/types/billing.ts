@@ -28,7 +28,7 @@ export type PaymentStatus = "Paid" | "Unpaid" | "Partially Paid" | "Cancelled"; 
 export type BillType = "Pharmacy" | "Treatment" | "";
 // The kind of bill, which decides its billing code: PHA, LAB, RAD or TRT.
 export type DiscountStatus = "None" | "Pending" | "Approved" | "Rejected";
-export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment";
+export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment" | "Room";
 
 export interface Bill {
   id: string; // Unique bill ID (e.g., BILL-001)

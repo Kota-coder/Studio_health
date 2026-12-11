@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from '@/components/app-link';
-import { CreditCard, History, Microscope, Pill, PlusCircle, Printer, Save, ScanLine, Stethoscope, Trash2, X } from 'lucide-react';
+import { BedDouble, CreditCard, History, Microscope, Pill, PlusCircle, Printer, Save, ScanLine, Stethoscope, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -32,7 +32,7 @@ import { applyDiscount, discountFor, needsApproval, type DiscountMode } from '@/
 import { DEFAULT_DISCOUNT_LIMITS } from '@/lib/branding';
 import { useBranding } from '@/components/branding-provider';
 import { DiscountDecision } from '@/components/billing/discount-decision';
-import { billCategoryLabel, categoryForService, sellingPriceOf } from '@/lib/pricing';
+import { billCategoryLabel, categoryForService, ROOM_CHARGES, sellingPriceOf } from '@/lib/pricing';
 import { methodChoices } from '@/types/paymentMethod';
 import type { Patient } from '@/types/patient';
 import type { AuditLogEntry, Bill, BillCategory, BillItem, BillType, PaymentMethod, PaymentStatus } from '@/types/billing';
@@ -48,6 +48,7 @@ const BILL_KINDS: { value: BillCategory; label: string; icon: React.ElementType 
   { value: 'Treatment', label: 'Treatment / Consultation Bill', icon: Stethoscope },
   { value: 'Lab', label: 'Lab Test Bill', icon: Microscope },
   { value: 'Radiology', label: 'Radiology Bill', icon: ScanLine },
+  { value: 'Room', label: 'Bed / ICU Bill', icon: BedDouble },
 ];
 
 // A bill item as edited; priceFor is the pharmacy or price-list item its price was filled from.
@@ -399,7 +400,7 @@ export default function BillingForm() {
                   {BILL_KINDS.filter(k => k.value !== 'Pharmacy').map(k => <SelectItem key={k.value} value={k.value}>{t(billCategoryLabel(k.value))}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="mt-1 text-xs text-muted-foreground">{isEditMode ? t('The billing code of an existing bill does not change.') : t('Sets the bill\'s billing code: LAB for lab tests, RAD for radiology, TRT for treatment and consultation.')}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{isEditMode ? t('The billing code of an existing bill does not change.') : t('Sets the bill\'s billing code: LAB for lab tests, RAD for radiology, BED for bed and ICU charges, TRT for treatment and consultation.')}</p>
             </div>
           )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -423,10 +424,14 @@ export default function BillingForm() {
           </div>
 
           <Card className="bg-muted/50 p-4">
-            <CardTitle className="mb-3 text-lg">{isPharmacy ? t('Pharmacy Items') : t('Services / Treatments')}</CardTitle>
+            <CardTitle className="mb-3 text-lg">{isPharmacy ? t('Pharmacy Items') : billCategory === 'Room' ? t('Bed / ICU charges') : t('Services / Treatments')}</CardTitle>
             {isPharmacy ? (
               <datalist id="pharmacyItemNames">
                 {pharmacyItems.map(m => <option key={m.id} value={m.name}>{`${formatINR(sellingPriceOf(m))}${m.unitOfMeasure ? ` / ${m.unitOfMeasure}` : ''}${m.drugSchedule ? ` · ${m.drugSchedule}` : ''}`}</option>)}
+              </datalist>
+            ) : billCategory === 'Room' ? (
+              <datalist id="priceListNames">
+                {ROOM_CHARGES.map(name => <option key={name} value={name} />)}
               </datalist>
             ) : (
               <datalist id="priceListNames">
@@ -443,8 +448,8 @@ export default function BillingForm() {
                   <div className="col-span-4 sm:col-span-1">
                     <Label htmlFor={`itemDesc-${index}`}>Description *</Label>
                     <Input id={`itemDesc-${index}`} value={item.description} onChange={e => handleItemChange(index, 'description', e.target.value)}
-                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : priceList.length > 0 ? t('Service name (pick from the price list)') : 'Service / item name'}
-                      list={isPharmacy ? (pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined) : (priceList.length > 0 ? 'priceListNames' : undefined)} autoComplete="off" />
+                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : billCategory === 'Room' ? t('Bed, room or ICU charge') : priceList.length > 0 ? t('Service name (pick from the price list)') : 'Service / item name'}
+                      list={isPharmacy ? (pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined) : (billCategory === 'Room' || priceList.length > 0 ? 'priceListNames' : undefined)} autoComplete="off" />
                     {linked === null && <p className="mt-1 text-xs text-muted-foreground">Not a pharmacy item, so stock won&apos;t change.</p>}
                     {isPharmacy && item.drugSchedule && item.drugSchedule !== 'OTC' && (
                       <p className="mt-1 text-xs text-muted-foreground">{t('Schedule {s}', { s: item.drugSchedule })}</p>
@@ -456,7 +461,7 @@ export default function BillingForm() {
                     )}
                   </div>
                   <div>
-                    <Label htmlFor={`itemQty-${index}`}>Qty *</Label>
+                    <Label htmlFor={`itemQty-${index}`}>{billCategory === 'Room' && !isPharmacy ? t('Days *') : 'Qty *'}</Label>
                     <Input id={`itemQty-${index}`} type="number" min="1" value={item.quantity}
                       onChange={e => handleItemChange(index, 'quantity', e.target.value)} className="w-full px-2 text-center sm:w-16" />
                   </div>

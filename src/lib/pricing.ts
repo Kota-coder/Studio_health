@@ -71,5 +71,8 @@ export const BILL_CATEGORIES: Array<{ value: BillCategory; label: string; prefix
   { value: 'Lab', label: 'Lab test', prefix: 'LAB' },
   { value: 'Radiology', label: 'Radiology', prefix: 'RAD' },
   { value: 'Treatment', label: 'Treatment / consultation', prefix: 'TRT' },
+  { value: 'Room', label: 'Bed / ICU', prefix: 'BED' },
 ];
+// Common room charges, offered as suggestions on a Bed / ICU bill (quantity is the number of days).
+export const ROOM_CHARGES = ['General ward bed', 'Semi-private room', 'Private room', 'Deluxe room', 'ICU bed', 'NICU bed', 'HDU bed', 'Ventilator charges', 'Oxygen', 'Nursing charges', 'Bed side procedure'];
 export const billCategoryLabel = (category?: string | null) => BILL_CATEGORIES.find(c => c.value === category)?.label ?? 'Treatment / consultation';
