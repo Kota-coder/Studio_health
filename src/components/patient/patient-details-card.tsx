@@ -1,7 +1,7 @@
 "use client";
 
 import Link from '@/components/app-link';
-import { Activity, BriefcaseMedical, CalendarDays, Edit, Edit3, FileText, Home, Mail, Phone, User, UserCircle, Users, UserSquare2 } from 'lucide-react';
+import { Activity, BriefcaseMedical, CalendarDays, Edit3, FileText, Home, Mail, Phone, User, UserCircle, Users, UserSquare2 } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -38,10 +38,7 @@ export function PatientDetailsCard({ patient, referredBy }: { patient: Patient; 
         <CardTitle className="flex items-center"><User className="mr-2 h-5 w-5 text-primary" />{t('Patient Details')}</CardTitle>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" asChild>
-            <Link href={`/patients/new?editPatientId=${id}`}><Edit3 className="mr-2 h-3 w-3" /> {t('Edit Basic Info')}</Link>
-          </Button>
-          <Button variant="outline" size="sm" asChild>
-            <Link href={`/patients/${id}/admission`}><Edit className="mr-2 h-3 w-3" /> {t('Edit Admission')}</Link>
+            <Link href={`/patients/new?editPatientId=${id}`}><Edit3 className="mr-2 h-3 w-3" /> {t('Edit Patient')}</Link>
           </Button>
         </div>
       </CardHeader>

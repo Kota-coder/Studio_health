@@ -270,4 +270,11 @@ export const STOCK: Record<string, string> = {
   'rate is required.': 'రేటు అవసరం.',
   'Vendor bill not found': 'సరఫరాదారు బిల్లు కనబడలేదు',
   'Could not update': 'అప్‌డేట్ చేయలేకపోయాం',
+  'Admission Details': 'అడ్మిషన్ వివరాలు',
+  'Optional: fill this in now, or add it later from the patient page.': 'ఐచ్ఛికం: ఇప్పుడే నింపండి, లేదా తర్వాత రోగి పేజీ నుండి జోడించండి.',
+  'Edit Patient': 'రోగిని సవరించండి',
+  'Referring Doctor': 'రిఫర్ చేసిన డాక్టర్',
+  'Reason for Visit': 'సందర్శన కారణం',
+  'Patient Condition at Admission': 'అడ్మిషన్ సమయంలో రోగి పరిస్థితి',
+  'Initial Observations': 'ప్రారంభ పరిశీలనలు',
 };
