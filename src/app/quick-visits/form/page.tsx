@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { differenceInMonths, differenceInYears, format, isValid, parseISO } from 'date-fns';
-import { ChevronDown, ClipboardList, HeartPulse, Printer, Save, SkipForward } from 'lucide-react';
+import { ChevronDown, ClipboardList, HeartPulse, Printer, Save, SkipForward, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -31,7 +32,7 @@ import { sellingPriceOf } from '@/lib/pricing';
 import { uploadNewImages } from '@/lib/storage';
 import { bmi, isCardiacTest, vitalFlags } from '@/lib/vitals';
 import { cn } from '@/lib/utils';
-import { ECG_RESULTS, LEAD_STATUSES, type CustomVital, type VitalTemplate, type VitalType, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
+import { LEAD_STATUSES, type CustomVital, type VitalTemplate, type VitalType, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
@@ -58,6 +59,13 @@ const VITALS: Array<[string, keyof Fields, string, number, number]> = [
 // Which template key each vital field belongs to (blood pressure is two fields).
 const TEMPLATE_KEY: Partial<Record<keyof Fields, string>> = { sys: 'bp', dia: 'bp', pulse: 'pulse', temp: 'temperature', spo2: 'spo2', weight: 'weight', height: 'height', sugar: 'sugar' };
 const LAST_TEMPLATE_KEY = 'seva.quickVisit.template';
+// The people working today: picked once a day on this device, offered as the doctor and helpers on every visit.
+// It is keyed by the date, so tomorrow starts empty and someone else can be picked.
+const todayKey = () => new Date().toLocaleDateString('en-CA');
+const dayTeam = {
+  read: (): number[] | null => { try { const v = JSON.parse(localStorage.getItem('seva.quickVisit.dayTeam') ?? 'null'); return v && v.date === todayKey() && Array.isArray(v.ids) ? v.ids : null; } catch { return null; } },
+  write: (ids: number[]) => { try { localStorage.setItem('seva.quickVisit.dayTeam', JSON.stringify({ date: todayKey(), ids })); } catch { /* storage blocked */ } },
+};
 // What this device used last (the team, the payment method, the care note template for each test), so a camp
 // that runs all day with the same people and the same tests does not pick them again for every person.
 const memory = {
@@ -101,6 +109,10 @@ export default function QuickVisitFormPage() {
   const [openTests, setOpenTests] = useState<string[]>([]);
   const [payOptions, setPayOptions] = useState<string[]>([]);
   const [payMethod, setPayMethod] = useState('');
+  const [dayIds, setDayIds] = useState<number[] | null>(null);
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [teamDraft, setTeamDraft] = useState<number[]>([]);
+  const [teamSearch, setTeamSearch] = useState('');
   const [extra, setExtra] = useState<Record<string, string>>({});
   const [existing, setExisting] = useState<QuickVisit | null>(null);
   const [loading, setLoading] = useState(true);
@@ -141,19 +153,13 @@ export default function QuickVisitFormPage() {
         setCareTemplates(care);
         setTeam(members);
         setPayOptions(methods);
-        // The people: an edited visit keeps its own; otherwise a doctor signed in is the doctor, else the one
-        // used last on this device, and the helpers are the ones used last (or the person signed in).
-        const known = new Set(members.map(m => m.id));
+        // The people: an edited visit keeps its own; a new one starts from today's team.
+        const ids = dayTeam.read();
+        setDayIds(ids);
         if (visit) {
           setDoctorId(visit.doctorStaffId != null ? String(visit.doctorStaffId) : '');
           setAssistIds(visit.assistingStaffIds ?? []);
-        } else {
-          const last = memory.read<{ doctor: number | null; assist: number[] | null }>('team', { doctor: null, assist: null });
-          const doctor = currentUser.role === 'Doctor' ? currentUser.id : last.doctor != null && known.has(last.doctor) ? last.doctor : null;
-          setDoctorId(doctor != null ? String(doctor) : '');
-          const helpers = (last.assist ?? (currentUser.role === 'Doctor' ? [] : [currentUser.id])).filter(id => known.has(id) && id !== doctor);
-          setAssistIds(helpers);
-        }
+        } else applyDay(ids, members);
         const remembered = memory.read<string>('payMethod', '');
         setPayMethod(visit?.feePaymentMethod || (methods.includes(remembered) ? remembered : methods[0] ?? ''));
         const activeTemplates = tpls.filter(x => x.active);
@@ -213,13 +219,25 @@ export default function QuickVisitFormPage() {
       const last = memory.read<Record<string, string>>('testTemplates', {})[item.id];
       return [...prev, { testId: item.id, name: item.name, price: sellingPriceOf(item), ...(last && careTemplates.some(c => c.id === last) ? { templateId: last } : {}) }];
     });
+  // Today's doctor is the one doctor on the team (or the signed-in doctor if there are several); everyone else on
+  // the team is a helper by default. Each visit can untick someone.
+  function applyDay(ids: number[] | null, members: TeamMember[]) {
+    const people = members.filter(m => ids?.includes(m.id));
+    const doctors = people.filter(m => m.role === 'Doctor');
+    const doctor = doctors.length === 1 ? doctors[0] : doctors.find(m => m.id === currentUser.id) ?? null;
+    setDoctorId(doctor ? String(doctor.id) : '');
+    setAssistIds(people.filter(m => m.id !== doctor?.id && m.role !== 'Doctor').map(m => m.id));
+  }
   const patchTest = (testId: string, patch: Partial<QuickVisitTest>) => setChosen(prev => prev.map(x => x.testId === testId ? { ...x, ...patch } : x));
   const pickFindingsTemplate = (testId: string, id: string) => {
     patchTest(testId, { templateId: id === 'none' ? undefined : id, templateFieldsData: {} });
     memory.write('testTemplates', { ...memory.read<Record<string, string>>('testTemplates', {}), [testId]: id === 'none' ? '' : id });
   };
-  const doctorOptions = useMemo(() => team.filter(m => m.role === 'Doctor'), [team]);
-  const helperOptions = useMemo(() => team.filter(m => String(m.id) !== doctorId), [team, doctorId]);
+  // Today's team: who is offered as the doctor and as helpers (an edited visit keeps its own people too).
+  const visibleTeam = useMemo(() => team.filter(m => dayIds?.includes(m.id) || String(m.id) === doctorId || assistIds.includes(m.id)), [team, dayIds, doctorId, assistIds]);
+  const doctorOptions = useMemo(() => visibleTeam.filter(m => m.role === 'Doctor'), [visibleTeam]);
+  const helperOptions = useMemo(() => visibleTeam.filter(m => String(m.id) !== doctorId), [visibleTeam, doctorId]);
+  const saveTeam = () => { dayTeam.write(teamDraft); setDayIds(teamDraft); applyDay(teamDraft, team); setTeamOpen(false); };
 
   const cardiac = useMemo(() => catalog.filter(x => isCardiacTest(x.name, x.category)), [catalog]);
   const others = useMemo(() => {
@@ -293,8 +311,8 @@ export default function QuickVisitFormPage() {
     // Findings: label/value pairs next to the template that was used, so the slip and the export need no template.
     const withFindings: QuickVisitTest[] = chosen.map(x => {
       const tpl = careTemplates.find(c => c.id === x.templateId);
-      if (!tpl) return { testId: x.testId, name: x.name, price: x.price };
-      return { ...x, templateName: tpl.name, findings: templateFindings(tpl.careNoteFields, (x.templateFieldsData ?? {}) as Record<string, TemplateValue>) };
+      if (!tpl) return { testId: x.testId, name: x.name, price: x.price, ...(x.result?.trim() ? { result: x.result.trim() } : {}) };
+      return { ...x, result: x.result?.trim() || undefined, templateName: tpl.name, findings: templateFindings(tpl.careNoteFields, (x.templateFieldsData ?? {}) as Record<string, TemplateValue>) };
     });
     const build = (attachments: string[]): Omit<QuickVisit, 'id'> => ({
       campId: visitType === 'Camp' ? campId : null, visitType, visitDate, name: f.name.trim(),
@@ -310,7 +328,6 @@ export default function QuickVisitFormPage() {
       feePaymentMethod: (num(fee) ?? 0) > 0 && feePaid ? payMethod : '',
       convertedPatientId: link?.id ?? null, patientAlreadyRegistered: link ? (existing?.convertedPatientId === link.id ? !!existing.patientAlreadyRegistered : true) : false,
     });
-    memory.write('team', { doctor: doctor?.id ?? null, assist: helpers.map(m => m.id) });
     if ((num(fee) ?? 0) > 0 && feePaid && payMethod) memory.write('payMethod', payMethod);
     const clearForNext = () => {
       setF(EMPTY); setExtra({}); setLink(null); setMatches([]);
@@ -447,32 +464,45 @@ export default function QuickVisitFormPage() {
 
       {team.length > 0 && (
         <Card>
-          <CardHeader className="pb-3"><CardTitle className="text-base">{t('Seen by')}</CardTitle></CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-3">
+            <CardTitle className="text-base">{t('Seen by')}</CardTitle>
+            <Button type="button" size="sm" variant="outline" onClick={() => { setTeamDraft(dayIds ?? []); setTeamSearch(''); setTeamOpen(true); }}>
+              <Users className="mr-2 h-4 w-4" /> {dayIds && dayIds.length > 0 ? t("Edit today's team") : t('Choose who is working today')}
+            </Button>
+          </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="max-w-sm">
-              <Label>{t('Doctor')}</Label>
-              <Select value={doctorId || 'none'} onValueChange={v => { setDoctorId(v === 'none' ? '' : v); setAssistIds(ids => ids.filter(id => String(id) !== v)); }}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{t('Not recorded')}</SelectItem>
-                  {doctorOptions.map(m => <SelectItem key={m.id} value={String(m.id)}>{m.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>{t('Staff who helped')}</Label>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {helperOptions.map(m => {
-                  const on = assistIds.includes(m.id);
-                  return (
-                    <Button key={m.id} type="button" size="sm" aria-pressed={on} variant={on ? 'default' : 'outline'}
-                      onClick={() => setAssistIds(ids => ids.includes(m.id) ? ids.filter(id => id !== m.id) : [...ids, m.id])}>
-                      {m.name} <span className="ml-1 text-xs opacity-80">{t(m.role)}</span>
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
+            {visibleTeam.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t('Pick the few people working today. Only they are offered here, and tomorrow starts fresh.')}</p>
+            ) : (
+              <>
+                <div className="max-w-sm">
+                  <Label>{t('Doctor')}</Label>
+                  <Select value={doctorId || 'none'} onValueChange={v => { setDoctorId(v === 'none' ? '' : v); setAssistIds(ids => ids.filter(id => String(id) !== v)); }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t('Not recorded')}</SelectItem>
+                      {doctorOptions.map(m => <SelectItem key={m.id} value={String(m.id)}>{m.name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {helperOptions.length > 0 && (
+                  <div>
+                    <Label>{t('Staff who helped')}</Label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {helperOptions.map(m => {
+                        const on = assistIds.includes(m.id);
+                        return (
+                          <Button key={m.id} type="button" size="sm" aria-pressed={on} variant={on ? 'default' : 'outline'}
+                            onClick={() => setAssistIds(ids => ids.includes(m.id) ? ids.filter(id => id !== m.id) : [...ids, m.id])}>
+                            {m.name} <span className="ml-1 text-xs opacity-80">{t(m.role)}</span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </CardContent>
         </Card>
       )}
@@ -534,25 +564,9 @@ export default function QuickVisitFormPage() {
       </Card>
 
       <Card>
-        <CardHeader className="pb-3"><CardTitle className="text-base">{t('ECG and tests')}</CardTitle></CardHeader>
+        <CardHeader className="pb-3"><CardTitle className="text-base">{t('Tests')}</CardTitle></CardHeader>
         <CardContent className="grid gap-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <Label>{t('ECG')}</Label>
-              <Select value={f.ecgResult} onValueChange={v => set('ecgResult', v as EcgResult)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{ECG_RESULTS.map(r => <SelectItem key={r} value={r}>{t(r)}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="qvEcgNotes">{t('ECG notes')}</Label>
-              <Input id="qvEcgNotes" value={f.ecgNotes} onChange={e => set('ecgNotes', e.target.value)} placeholder="e.g., ST changes in V4–V6" />
-            </div>
-          </div>
-          <ImageAttachments images={ecgImages} onChange={setEcgImages} itemLabel={t('ECG')} uploadedTitle={t('ECG added')} />
-
           <div>
-            <Label>{t('Tests')}</Label>
             {cardiac.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-2">
                 {cardiac.map(item => {
@@ -577,44 +591,55 @@ export default function QuickVisitFormPage() {
             {chosen.length > 0 && (
               <p className="mt-2 text-sm text-muted-foreground">{t('Chosen')}: {chosen.map(x => x.name).join(', ')} · {formatINR(testsTotal, { whole: true })}</p>
             )}
-            {careTemplates.length > 0 && chosen.length > 0 && (
-              <div className="mt-3 grid gap-2">
-                {chosen.map(x => {
-                  const tpl = careTemplates.find(c => c.id === x.templateId);
-                  const open = openTests.includes(x.testId) || !!tpl;
-                  return (
-                    <div key={x.testId} className="rounded-md border p-3">
-                      <button type="button" className="flex w-full items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open}
-                        onClick={() => setOpenTests(o => o.includes(x.testId) ? o.filter(id => id !== x.testId) : [...o, x.testId])}>
-                        <span className="flex min-w-0 items-center gap-2"><ClipboardList className="h-4 w-4 shrink-0" /> <span className="truncate">{x.name}</span>{tpl && <span className="shrink-0 text-xs font-normal text-muted-foreground">· {tpl.name}</span>}</span>
-                        <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
-                      </button>
-                      {open && (
-                        <div className="mt-3 grid gap-3">
-                          <div className="max-w-sm">
-                            <Label>{t('Findings template')}</Label>
-                            <Select value={x.templateId || 'none'} onValueChange={v => pickFindingsTemplate(x.testId, v)}>
-                              <SelectTrigger><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="none">{t('No template')}</SelectItem>
-                                {careTemplates.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          {tpl && (
-                            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                              <TemplateFields fields={tpl.careNoteFields} values={(x.templateFieldsData ?? {}) as Record<string, TemplateValue>} showRequired={false}
-                                idPrefix={`qvf-${x.testId}`} onChange={(fieldId, value) => patchTest(x.testId, { templateFieldsData: { ...(x.templateFieldsData ?? {}), [fieldId]: value as string | number } })} />
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-3"><CardTitle className="text-base">{t('Results')}</CardTitle></CardHeader>
+        <CardContent className="grid gap-4">
+          {chosen.length === 0 && <p className="text-sm text-muted-foreground">{t('Tick the tests above and their results are entered here.')}</p>}
+          {chosen.map(x => {
+            const tpl = careTemplates.find(c => c.id === x.templateId);
+            const open = openTests.includes(x.testId) || !!tpl;
+            return (
+              <div key={x.testId} className="rounded-md border p-3">
+                <Label htmlFor={`qv-result-${x.testId}`} className="text-sm font-medium">{x.name}</Label>
+                <Textarea id={`qv-result-${x.testId}`} className="mt-1" rows={2} value={x.result ?? ''} placeholder={t('Result, e.g., ST changes in V4–V6')}
+                  onChange={e => patchTest(x.testId, { result: e.target.value })} />
+                {careTemplates.length > 0 && (
+                  <div className="mt-2">
+                    <button type="button" className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground" aria-expanded={open}
+                      onClick={() => setOpenTests(o => o.includes(x.testId) ? o.filter(id => id !== x.testId) : [...o, x.testId])}>
+                      <ClipboardList className="h-4 w-4 shrink-0" /> {tpl ? `${t('Findings template')}: ${tpl.name}` : t('Use a care note template')}
+                      <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+                    </button>
+                    {open && (
+                      <div className="mt-3 grid gap-3">
+                        <div className="max-w-sm">
+                          <Label>{t('Findings template')}</Label>
+                          <Select value={x.templateId || 'none'} onValueChange={v => pickFindingsTemplate(x.testId, v)}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">{t('No template')}</SelectItem>
+                              {careTemplates.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {tpl && (
+                          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                            <TemplateFields fields={tpl.careNoteFields} values={(x.templateFieldsData ?? {}) as Record<string, TemplateValue>} showRequired={false}
+                              idPrefix={`qvf-${x.testId}`} onChange={(fieldId, value) => patchTest(x.testId, { templateFieldsData: { ...(x.templateFieldsData ?? {}), [fieldId]: value as string | number } })} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <ImageAttachments images={ecgImages} onChange={setEcgImages} itemLabel={t('Report')} uploadedTitle={t('Photo added')} />
         </CardContent>
       </Card>
 
@@ -688,6 +713,28 @@ export default function QuickVisitFormPage() {
           </div>
         )}
       </div>
+      <Dialog open={teamOpen} onOpenChange={setTeamOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('Who is working today?')}</DialogTitle>
+            <DialogDescription>{t('Only the people picked here are offered as the doctor and helpers today. Tomorrow starts empty.')}</DialogDescription>
+          </DialogHeader>
+          <Input aria-label={t('Search staff')} placeholder={t('Search staff')} value={teamSearch} onChange={e => setTeamSearch(e.target.value)} />
+          <div className="grid max-h-72 gap-2 overflow-y-auto">
+            {team.filter(m => !teamSearch.trim() || `${m.name} ${m.role}`.toLowerCase().includes(teamSearch.trim().toLowerCase())).map(m => (
+              <div key={m.id} className="flex items-center gap-3">
+                <Checkbox id={`day-${m.id}`} checked={teamDraft.includes(m.id)}
+                  onCheckedChange={v => setTeamDraft(d => v === true ? (d.includes(m.id) ? d : [...d, m.id]) : d.filter(id => id !== m.id))} />
+                <Label htmlFor={`day-${m.id}`} className="font-normal">{m.name} <span className="text-xs text-muted-foreground">· {t(m.role)}</span></Label>
+              </div>
+            ))}
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setTeamOpen(false)}>{t('Cancel')}</Button>
+            <Button type="button" onClick={saveTeam}>{t('Save team')} ({teamDraft.length})</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PageBody>
   );
 }
