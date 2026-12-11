@@ -26,7 +26,7 @@ import { usePaymentMethods } from '@/hooks/use-payment-methods';
 import { compressImageFiles } from '@/lib/images';
 import { uploadNewImages } from '@/lib/storage';
 import { formatQty } from '@/lib/inventory';
-import { bills as billsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, testCatalog, type BillFields } from '@/lib/data';
+import { bills as billsRepo, insuranceClaims as claimsRepo, inventory as inventoryRepo, medications as medicationsRepo, patients as patientsRepo, staff as staffRepo, testCatalog, type BillFields } from '@/lib/data';
 import { formatDate, formatINR, parseStoredDate, patientDisplayId, toDMY } from '@/lib/format';
 import { applyDiscount, discountFor, needsApproval, type DiscountMode } from '@/lib/discount';
 import { DEFAULT_DISCOUNT_LIMITS } from '@/lib/branding';
@@ -39,6 +39,7 @@ import type { AuditLogEntry, Bill, BillCategory, BillItem, BillType, PaymentMeth
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 import type { Medication } from '@/types/medication';
 import type { StaffMember } from '@/types/staff';
+import { isOpenClaim, type InsuranceClaim, type InsuranceScheme } from '@/types/insurance';
 
 const PAYMENT_STATUSES: PaymentStatus[] = ['Paid', 'Unpaid', 'Partially Paid', 'Cancelled'];
 // The kinds of bill to choose from. Each has its own billing code (PHA, LAB, RAD, TRT); all but
@@ -101,6 +102,11 @@ export default function BillingForm() {
   const [notes, setNotes] = useState('');
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
   const [attachments, setAttachments] = useState<string[]>([]);
+  // Insurance: the part of the bill claimed from the insurer, and the claim it goes into.
+  const [insurerAmount, setInsurerAmount] = useState('');
+  const [claimChoice, setClaimChoice] = useState(''); // '' = start a new claim when saved
+  const [patientClaims, setPatientClaims] = useState<InsuranceClaim[]>([]);
+  const [patientInsurance, setPatientInsurance] = useState<{ scheme: InsuranceScheme; insurerName: string } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [reloadKey, setReloadKey] = useState(0); // bumped after saving, to show the saved bill again
@@ -147,6 +153,8 @@ export default function BillingForm() {
         setSaved({ id: bill.id, billingCode: bill.billingCode, patientName: bill.patientName, discountAmount: bill.discountAmount, discountStatus: bill.discountStatus, discountDecisionNote: bill.discountDecisionNote });
         setAuditLog(bill.auditLog || []);
         setAttachments(bill.attachments || []);
+        setInsurerAmount(bill.insurerAmount ? String(bill.insurerAmount) : '');
+        setClaimChoice(bill.insuranceClaimId ?? '');
         const parsedBillDate = parseStoredDate(bill.billDate);
         setBillDate(parsedBillDate ? toDMY(parsedBillDate) : bill.billDate);
         setPaymentDate(bill.paymentStatus === 'Paid' && bill.paymentDate ? bill.paymentDate : '');
@@ -174,6 +182,17 @@ export default function BillingForm() {
         .catch(error => console.error('Could not load stock', error));
     }
   }, [billType, isOn]);
+
+  // The chosen patient's insurance and claims, for splitting the bill with the insurer.
+  useEffect(() => {
+    if (!selectedPatientId || !isOn('billing')) { setPatientInsurance(null); setPatientClaims([]); return; }
+    const id = parseInt(selectedPatientId, 10);
+    let stale = false;
+    Promise.all([patientsRepo.insuranceOf(id), claimsRepo.forPatient(id)])
+      .then(([insurance, claims]) => { if (!stale) { setPatientInsurance(insurance); setPatientClaims(claims); } })
+      .catch(error => console.error('Could not load the patient\'s insurance', error));
+    return () => { stale = true; };
+  }, [selectedPatientId, isOn]);
 
   const handlePaymentStatusChange = (status: PaymentStatus) => {
     setPaymentStatus(status);
@@ -244,6 +263,13 @@ export default function BillingForm() {
   const approvalNeeded = needsApproval(discount, subtotal, limits);
   const holdsForApproval = approvalNeeded && !isSuperAdmin;
 
+  // The insurer's share of the bill; the patient pays the rest. Only bills of insured patients (or
+  // bills that already have a share) offer it.
+  const insurerShare = Math.min(Math.max(Number(insurerAmount) || 0, 0), grandTotal);
+  const claimOfBill = patientClaims.find(c => c.id === claimChoice);
+  const claimSettled = claimOfBill?.status === 'Settled';
+  const offersInsurance = isOn('insurance') && ((patientInsurance?.scheme ?? 'None') !== 'None' || Number(insurerAmount) > 0);
+
   const addAttachments = (files: File[]) => {
     compressImageFiles(files).then(results => setAttachments(prev => [...prev, ...results]));
   };
@@ -262,6 +288,8 @@ export default function BillingForm() {
     if (holdsForApproval && (paymentStatus === 'Paid' || paymentStatus === 'Partially Paid')) {
       return invalid('This discount needs approval', 'Save the bill as Unpaid. It can be paid once the Super Admin approves the discount.');
     }
+    if (insurerAmount.trim() !== '' && !(Number(insurerAmount) >= 0)) return invalid(t('Check the insurer share'), t('Enter 0 or more.'));
+    if (Number(insurerAmount) > grandTotal) return invalid(t('Check the insurer share'), t('The insurer share cannot be more than the bill.'));
     if (!paymentStatus) return invalid('Choose the payment status');
     if (!paymentMethod && paymentStatus !== 'Unpaid') return invalid('Choose the payment method');
     let finalPaymentDate: string | undefined;
@@ -273,8 +301,24 @@ export default function BillingForm() {
     if (!patient) return invalid('Choose a patient', 'The selected patient was not found.');
 
     setIsSaving(true);
+    let startedClaim: InsuranceClaim | null = null;
     try {
+      // A bill with an insurer share goes into a claim: the chosen one, or a new one started now.
+      let insuranceClaimId: string | null = null;
+      if (insurerShare > 0) {
+        if (claimChoice) insuranceClaimId = claimChoice;
+        else {
+          startedClaim = await claimsRepo.create({
+            patientId: parseInt(selectedPatientId, 10),
+            scheme: patientInsurance?.scheme && patientInsurance.scheme !== 'None' ? patientInsurance.scheme : 'Other government scheme',
+            insurerName: patientInsurance?.insurerName ?? '', status: 'Preparing', receivedAmount: 0, documents: [],
+          });
+          insuranceClaimId = startedClaim.id;
+        }
+      }
       const billData: BillFields = {
+        insurerAmount: insurerShare,
+        insuranceClaimId,
         patientId: parseInt(selectedPatientId, 10),
         patientName: `${patient.firstName} ${patient.lastName}`,
         billDate,
@@ -303,7 +347,8 @@ export default function BillingForm() {
 
       if (billIdToEdit) {
         const previousStatus = (await billsRepo.get(billIdToEdit))?.paymentStatus;
-        const justPaid = paymentStatus === 'Paid' && previousStatus !== 'Paid';
+        // An insured bill is not Paid until the insurer pays too, so there is no receipt yet.
+        const justPaid = paymentStatus === 'Paid' && previousStatus !== 'Paid' && insurerShare === 0;
         await billsRepo.update(billIdToEdit, billData, {
           actionType: 'Bill Updated',
           details: `Bill ${billIdToEdit} details updated. Status: ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${justPaid ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`,
@@ -316,9 +361,10 @@ export default function BillingForm() {
       } else {
         const created = await billsRepo.create(billData, `Bill created with status ${paymentStatus}.${discount > 0 ? ` Discount ${formatINR(discount)}.` : ''}${paymentStatus === 'Paid' ? ` Marked as Paid on ${finalPaymentDate}.` : ''}`);
         toast({ title: 'Bill saved', description: created.billingCode ? `${created.billingCode} (${created.id})` : created.id });
-        router.replace(paymentStatus === 'Paid' ? `/billing/print?billId=${created.id}` : `/billing/form?billId=${created.id}`);
+        router.replace(paymentStatus === 'Paid' && insurerShare === 0 ? `/billing/print?billId=${created.id}` : `/billing/form?billId=${created.id}`);
       }
     } catch (e) {
+      if (startedClaim) claimsRepo.remove(startedClaim.id).catch(() => {}); // do not leave an empty claim behind
       console.error('Failed to save bill', e);
       invalid('Could not save the bill', e instanceof Error ? e.message : undefined);
     } finally {
@@ -547,6 +593,42 @@ export default function BillingForm() {
               <span className="ml-2 text-xl font-bold">{formatINR(grandTotal)}</span>
             </p>
           </div>
+
+          {offersInsurance && (
+            <div className="space-y-3 rounded-md border bg-muted/30 p-3">
+              <p className="text-sm font-medium">
+                {t('Insurance / Aarogyasri')}{patientInsurance && patientInsurance.scheme !== 'None' ? ` · ${patientInsurance.scheme}${patientInsurance.insurerName ? ` · ${patientInsurance.insurerName}` : ''}` : ''}
+              </p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
+                  <Label htmlFor="insurerAmount">{t('Insurer pays (₹)')}</Label>
+                  <Input id="insurerAmount" type="number" inputMode="decimal" min={0} value={insurerAmount} disabled={claimSettled}
+                    onChange={e => setInsurerAmount(e.target.value)} placeholder="0" />
+                </div>
+                {insurerShare > 0 && (
+                  <div>
+                    <Label htmlFor="claimChoice">{t('Claim')}</Label>
+                    <Select value={claimChoice || 'new'} onValueChange={v => setClaimChoice(v === 'new' ? '' : v)} disabled={claimSettled}>
+                      <SelectTrigger id="claimChoice"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="new">{t('Start a new claim')}</SelectItem>
+                        {patientClaims.filter(c => isOpenClaim(c.status) || c.id === claimChoice).map(c => (
+                          <SelectItem key={c.id} value={c.id}>{c.claimNumber || c.id} · {t(c.status)}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+              {insurerShare > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  {t('Patient pays {patient}; insurer pays {insurer}.', { patient: formatINR(grandTotal - insurerShare), insurer: formatINR(insurerShare) })}{' '}
+                  {t('Mark the bill Paid when the patient has paid their share. It shows Paid once the insurer\'s claim is settled too.')}
+                </p>
+              )}
+              {claimSettled && <p className="text-sm text-muted-foreground">{t('The insurer has settled this claim, so its share can no longer be changed here.')}</p>}
+            </div>
+          )}
 
           {!canTakePayment && (
             <p className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">

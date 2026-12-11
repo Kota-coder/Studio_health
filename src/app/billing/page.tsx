@@ -192,8 +192,12 @@ export default function BillingPage() {
           </div>
           {!isFiltering && (
             <MethodTotals label="Received"
-              rows={filteredBills.filter(b => b.paymentStatus === 'Paid' || b.paymentStatus === 'Partially Paid')
-                .map(b => ({ method: b.paymentMethod, amount: b.paymentStatus === 'Paid' ? b.totalAmount : b.totalAmount / 2 }))} />
+              rows={filteredBills.filter(b => b.paymentStatus === 'Paid' || b.paymentStatus === 'Partially Paid').flatMap(b => {
+                // What came in: the patient's payments by method, and what the insurer has paid.
+                const fromInsurer = b.insurerReceived ? b.insurerAmount ?? 0 : 0;
+                const collected = b.collectedAmount ?? (b.paymentStatus === 'Paid' ? b.totalAmount : b.totalAmount / 2);
+                return [{ method: b.paymentMethod, amount: collected - fromInsurer }, ...(fromInsurer > 0 ? [{ method: 'Insurance', amount: fromInsurer }] : [])];
+              })} />
           )}
           <p className="w-full text-sm text-muted-foreground" role="status">
             {isFiltering ? t('Loading...') : `${filteredBills.length} bill${filteredBills.length === 1 ? '' : 's'} · ${formatINR(filteredBills.reduce((sum, b) => sum + b.totalAmount, 0))} · ${describeDateFilter(dateFilter, t)}`}
@@ -248,9 +252,15 @@ export default function BillingPage() {
                       {formatINR(bill.totalAmount)}
                       {/* On phones the status column is hidden, so show it under the amount. */}
                       <span className={cn('block text-xs font-semibold sm:hidden', STATUS_COLORS[bill.paymentStatus])}>{bill.paymentStatus ? t(bill.paymentStatus) : '—'}</span>
+                      {(bill.insurerAmount ?? 0) > 0 && <span className="block text-xs text-muted-foreground">{t('Insurer')} {formatINR(bill.insurerAmount ?? 0)}</span>}
                     </TableCell>
                     <TableCell className="hidden sm:table-cell">
                       <span className={cn('font-semibold', STATUS_COLORS[bill.paymentStatus])}>{bill.paymentStatus ? t(bill.paymentStatus) : '—'}</span>
+                      {(bill.insurerAmount ?? 0) > 0 && (
+                        <span className="block text-xs text-muted-foreground">
+                          {bill.insurerReceived ? t('Insurer paid') : t('Insurer owes')} {formatINR(bill.insurerAmount ?? 0)}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="hidden lg:table-cell">{bill.paymentStatus === 'Paid' && bill.paymentDate ? date(bill.paymentDate) : '—'}</TableCell>
                     <TableCell className="hidden md:table-cell">{bill.paymentMethod || '—'}</TableCell>

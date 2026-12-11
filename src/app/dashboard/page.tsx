@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from '@/components/app-link';
-import { Activity, AlertTriangle, Building2, CheckCircle2, ClipboardList, HelpCircle, LayoutDashboard, Microscope, Pill, ShieldCheck, UserPlus, Users as UsersIcon } from 'lucide-react';
+import { Activity, AlertTriangle, Building2, CheckCircle2, ClipboardList, HeartPulse, HelpCircle, LayoutDashboard, Microscope, Pill, ShieldCheck, UserPlus, Users as UsersIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -241,7 +241,10 @@ export default function DashboardPage() {
   return (
     <PageBody>
       <PageHeader icon={LayoutDashboard} title={t('Patient Dashboard')}
-        actions={<Button asChild><Link href="/patients/new"><UserPlus className="mr-2 h-4 w-4" /> {t('Register Patient')}</Link></Button>} />
+        actions={<>
+          {isOn('quickVisits') && <Button variant="outline" asChild><Link href="/quick-visits/form"><HeartPulse className="mr-2 h-4 w-4" /> {t('Quick Visit')}</Link></Button>}
+          <Button asChild><Link href="/patients/new"><UserPlus className="mr-2 h-4 w-4" /> {t('Register Patient')}</Link></Button>
+        </>} />
 
       {currentUser.role === 'Super Admin' && isSevaDefault(hospital) && (
         <Card className="border-primary/40 bg-primary/5">

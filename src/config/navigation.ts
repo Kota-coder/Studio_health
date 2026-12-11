@@ -3,7 +3,7 @@
 // The menu, the page guard (components/page-guard.tsx) and the page titles all come from here.
 import {
   AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList, ShieldCheck,
-  FileSpreadsheet, HeartHandshake, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
+  FileSpreadsheet, HeartHandshake, BarChart3, ShieldPlus, Activity, HeartPulse, Tent, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { mayOpenPage, type PageAccess, type PageKey } from '@/config/permissions';
@@ -26,10 +26,14 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Patient Dashboard', icon: LayoutDashboard, section: 'Patients', page: 'dashboard' },
   { href: '/patients/new', label: 'Register Patient', icon: ClipboardPlus, section: 'Patients', page: 'dashboard' },
+  { href: '/quick-visits', label: 'Quick Visits', icon: HeartPulse, section: 'Patients', page: 'quickVisits', module: 'quickVisits' },
+  { href: '/quick-visits/insights', label: 'Visit Insights', icon: BarChart3, section: 'Patients', page: 'visitInsights', module: 'quickVisits' },
+  { href: '/camps', label: 'Camps', icon: Tent, section: 'Patients', page: 'camps', module: 'quickVisits' },
   { href: '/lab', label: 'Lab Requests', icon: Microscope, section: 'Patients', page: 'lab', module: 'labRequests', duties: ['requestTests', 'performTests'] },
   { href: '/referring-doctors', label: 'Referring Doctors', icon: HeartHandshake, section: 'Patients', page: 'referringDoctors', module: 'referringDoctors' },
 
   { href: '/billing', label: 'Billing', icon: CreditCard, section: 'Money', page: 'billing', module: 'billing', duties: ['collectPayments', 'collectPharmacy'] },
+  { href: '/insurance-claims', label: 'Insurance Claims', icon: ShieldPlus, section: 'Money', page: 'insuranceClaims', module: 'insurance' },
   { href: '/approvals', label: 'Approvals', icon: ShieldCheck, section: 'Money', page: 'approvals', module: 'billing' },
   { href: '/payments', label: 'Payments', icon: Receipt, section: 'Money', page: 'payments', module: 'payments' },
   { href: '/financial-dashboard', label: 'Financial Dashboard', icon: AreaChart, section: 'Money', page: 'financialDashboard', module: 'financialDashboard' },
@@ -48,6 +52,7 @@ export const NAV_ITEMS: NavItem[] = [
 
   { href: '/hospital-profile', label: 'Hospital Profile', icon: Hospital, section: 'Setup', page: 'hospitalProfile' },
   { href: '/payment-methods', label: 'Payment Methods', icon: Wallet, section: 'Setup', page: 'paymentMethods', module: 'paymentMethods' },
+  { href: '/vital-types', label: 'Vitals', icon: Activity, section: 'Setup', page: 'vitalTypes', module: 'quickVisits' },
   { href: '/medical-tests', label: 'Medical Tests', icon: FlaskConical, section: 'Setup', page: 'medicalTests', module: 'medicalTests' },
   { href: '/patient-care', label: 'Care Note Templates', icon: FileText, section: 'Setup', page: 'patientCare', module: 'patientCare' },
   { href: '/admin', label: 'Sample Data', icon: Database, section: 'Setup', page: 'admin', module: 'sampleData' },

@@ -1,4 +1,5 @@
 import type { TestParameter } from '@/types/medicalTestCatalogItem';
+import type { InsuranceScheme } from '@/types/insurance';
 
 export type DoctorFeeStatus = "Pending" | "Paid";
 export type PatientCondition = "Critical" | "Medium" | "Low" | "Discharged" | "Unassigned";
@@ -81,6 +82,14 @@ export interface Patient {
   emergencyContactNumber: string;
   idCardType?: string;
   patientType?: PatientType | ''; // empty on patients registered before this was asked
+  // Insurance or a government scheme such as Aarogyasri ('None' when the patient pays themselves).
+  insuranceScheme?: InsuranceScheme;
+  insurerName?: string; // insurer, or the TPA that handles the claims
+  insuranceNumber?: string; // policy, card or Aarogyasri health card number
+  insuranceMemberName?: string; // the policy or card holder, when that is not the patient
+  insuranceValidTill?: string | null; // yyyy-MM-dd
+  insuranceNotes?: string;
+  insuranceDocuments?: string[]; // scanned card, approval letters: storage paths in the patient-files bucket
   // Storage paths in the patient-files bucket. Aadhaar card images are never stored.
   idCardImages?: string[];
   patientPhotos?: string[];

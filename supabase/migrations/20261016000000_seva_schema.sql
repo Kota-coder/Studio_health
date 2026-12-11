@@ -1551,6 +1551,9 @@ begin
           or (tg_op = 'UPDATE' and (new.payment_status is distinct from old.payment_status
                                     or new.payment_method is distinct from old.payment_method
                                     or new.payment_date is distinct from old.payment_date)))
+     and coalesce(current_setting('seva.insurance_sync', true), '') <> 'on'
+     -- a new insured bill that is only 'Partially Paid' because its claim is already settled took nothing from the patient
+     and not (tg_op = 'INSERT' and new.insurer_amount > 0 and not new.patient_share_paid)
      and not public.responsible(case when pharmacy then 'collectPharmacy' else 'collectPayments' end) then
     raise exception '%', case when pharmacy then 'Payments for pharmacy bills are taken by the pharmacy.'
                               else 'Payments are taken by the billing department.' end;
@@ -1877,6 +1880,68 @@ begin
 end
 $$;
 
+-- Insurance structure (patients, claims, bill split) lives here because the money summaries below read it;
+-- the triggers and policies that go with it are in the Insurance section near the end of this file.
+alter table public.patients
+  add column if not exists insurance_scheme      text not null default 'None',
+  add column if not exists insurer_name          text default '',
+  add column if not exists insurance_number      text default '',   -- policy, card or Aarogyasri health card number
+  add column if not exists insurance_member_name text default '',   -- policy or card holder, if not the patient
+  add column if not exists insurance_valid_till  date,
+  add column if not exists insurance_notes       text default '',
+  add column if not exists insurance_documents   text[] not null default '{}';
+alter table public.patients drop constraint if exists patients_insurance_scheme_check;
+alter table public.patients add constraint patients_insurance_scheme_check
+  check (insurance_scheme in ('None', 'Aarogyasri', 'Private insurance', 'CGHS', 'ESI', 'Other government scheme'));
+
+create sequence if not exists public.insurance_claims_seq;
+create table if not exists public.insurance_claims (
+  id                    text primary key default 'claim_' || nextval('public.insurance_claims_seq'),
+  patient_id            bigint not null references public.patients (id) on delete restrict,
+  scheme                text not null default 'Private insurance',
+  insurer_name          text default '',
+  claim_number          text default '',
+  status                text not null default 'Preparing',
+  submitted_on          date,
+  approved_amount       numeric(12, 2),
+  received_amount       numeric(12, 2) not null default 0,
+  received_on           date,
+  payment_reference     text default '',
+  notes                 text default '',                 -- queries from the insurer, reasons for rejection
+  documents             text[] not null default '{}',    -- claim papers, approval letters, discharge summary
+  created_by_staff_id   bigint references public.staff (id) on delete set null,
+  created_by_staff_name text,
+  created_at            timestamptz not null default now(),
+  updated_at            timestamptz not null default now(),
+  constraint insurance_claims_status_check check (status in ('Preparing', 'Submitted', 'Query', 'Approved', 'Settled', 'Rejected')),
+  constraint insurance_claims_received_check check (received_amount >= 0)
+);
+create index if not exists insurance_claims_patient_idx on public.insurance_claims (patient_id);
+create index if not exists insurance_claims_status_idx on public.insurance_claims (status);
+
+alter table public.bills
+  add column if not exists insurer_amount      numeric(12, 2) not null default 0,
+  add column if not exists insurance_claim_id  text references public.insurance_claims (id) on delete set null,
+  add column if not exists patient_share_paid  boolean not null default false,
+  add column if not exists insurer_received    boolean not null default false;
+alter table public.bills drop constraint if exists bills_insurer_amount_check;
+alter table public.bills add constraint bills_insurer_amount_check check (insurer_amount >= 0);
+create index if not exists bills_insurance_claim_idx on public.bills (insurance_claim_id) where insurance_claim_id is not null;
+
+-- What has actually been collected on a bill: all of it when Paid; for an insured bill that is
+-- partly paid, whichever of the two shares is in; otherwise half (partial amounts are not kept).
+do $$ begin
+  alter table public.bills add column collected_amount numeric(12, 2) generated always as (
+    case payment_status
+      when 'Paid' then total_amount
+      when 'Partially Paid' then
+        case when insurer_amount > 0
+             then (case when patient_share_paid then total_amount - insurer_amount else 0 end)
+                  + (case when insurer_received then insurer_amount else 0 end)
+             else round(total_amount / 2, 2) end
+      else 0 end) stored;
+exception when duplicate_column then null; end $$;
+
 -- Financial Dashboard totals for a period (bills by billed_on, payments by paid_on; null
 -- dates = all time). The monthly series covers the period's months (at most 24), or the
 -- last 6 months for all time. Doctor and referral fee tables are what is owed now.
@@ -1904,7 +1969,7 @@ language sql stable security invoker set search_path = public as $$
   bill_months as (
     select date_trunc('month', billed_on) as month,
            sum(total_amount) as billed,
-           sum(case when payment_status = 'Paid' then total_amount else 0 end) as collected
+           sum(collected_amount) as collected
     from b group by 1
   ),
   payment_months as (
@@ -1942,10 +2007,9 @@ language sql stable security invoker set search_path = public as $$
     'billCount', (select count(*) from b),
     'paymentCount', (select count(*) from p),
     'totalBilled', (select coalesce(sum(total_amount), 0) from b),
-    -- "Partially Paid" bills count as half collected (partial amounts aren't recorded).
-    'totalCollected', (select round(coalesce(sum(case payment_status when 'Paid' then total_amount
-                                                                     when 'Partially Paid' then total_amount / 2
-                                                                     else 0 end), 0), 2) from b),
+    -- What was collected: Paid bills in full; Partially Paid ones by the shares that are in (half when
+    -- the bill has no insurer share, as partial amounts aren't recorded).
+    'totalCollected', (select round(coalesce(sum(collected_amount), 0), 2) from b),
     'totalSpent', (select coalesce(sum(amount), 0) from p),
     'billStatusCounts', (select coalesce(jsonb_object_agg(status, n), '{}') from
                            (select coalesce(nullif(payment_status, ''), 'Unknown') as status, count(*) as n from b group by 1) x),
@@ -1954,9 +2018,14 @@ language sql stable security invoker set search_path = public as $$
     'paymentTypeAmounts', (select coalesce(jsonb_object_agg(type, total), '{}') from
                              (select coalesce(nullif(payment_type, ''), 'Unknown') as type, sum(amount) as total from p group by 1) x),
     'receivedByMethod', (select coalesce(jsonb_object_agg(method, total), '{}') from
-                           (select coalesce(nullif(payment_method, ''), 'Not recorded') as method,
-                                   round(sum(case payment_status when 'Paid' then total_amount when 'Partially Paid' then total_amount / 2 else 0 end), 2) as total
-                            from b where payment_status in ('Paid', 'Partially Paid') group by 1) x),
+                           (select method, round(sum(amount), 2) as total from (
+                              select coalesce(nullif(payment_method, ''), 'Not recorded') as method,
+                                     collected_amount - case when insurer_received then insurer_amount else 0 end as amount
+                              from b where payment_status in ('Paid', 'Partially Paid')
+                              union all
+                              select 'Insurance', insurer_amount from b
+                              where insurer_received and insurer_amount > 0 and payment_status in ('Paid', 'Partially Paid')
+                            ) y where amount <> 0 group by method) x),
     'paidOutByMethod', (select coalesce(jsonb_object_agg(method, total), '{}') from
                           (select coalesce(nullif(payment_method, ''), 'Not recorded') as method, sum(amount) as total from p group by 1) x),
     'monthly', (select jsonb_agg(jsonb_build_object(
@@ -2060,6 +2129,14 @@ begin
                   order by shift_date, start_time
                   limit 1)));
 
+  -- Quick visits seen today (outpatients and camps), for the roles that record them.
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Receptionist', 'Lab Technician']) and public.module_on('quickVisits') then
+    result := result || (select jsonb_build_object('visits', jsonb_build_object(
+      'today', count(*), 'camp', count(*) filter (where visit_type = 'Camp'), 'outpatient', count(*) filter (where visit_type = 'Outpatient'),
+      'followUps', (select count(*) from public.quick_visits where follow_up and lead_status in ('New', 'Called'))))
+      from public.quick_visits where visit_date = today);
+  end if;
+
   -- Discounts waiting for the Super Admin's approval.
   if public.has_role(array['Super Admin']) then
     result := result || jsonb_build_object('approvals', jsonb_build_object(
@@ -2067,17 +2144,17 @@ begin
   end if;
 
   -- Billing (every role that opens Billing).
-  if public.can_see_bills() then
+  if public.can_see_bills() and public.module_on('billing') then
     result := result || (select jsonb_build_object('billing', jsonb_build_object(
       'todayCount', count(*) filter (where billed_on = today and payment_status <> 'Cancelled'),
       'todayAmount', coalesce(sum(total_amount) filter (where billed_on = today and payment_status <> 'Cancelled'), 0),
       'unpaidCount', count(*) filter (where payment_status in ('Unpaid', 'Partially Paid')),
-      'unpaidAmount', coalesce(sum(total_amount) filter (where payment_status in ('Unpaid', 'Partially Paid')), 0)))
+      'unpaidAmount', coalesce(sum(total_amount - collected_amount) filter (where payment_status in ('Unpaid', 'Partially Paid')), 0)))
       from public.bills);
   end if;
 
   -- Money in and out (the Financial Dashboard roles).
-  if public.page_allowed('financialDashboard') then
+  if public.page_allowed('financialDashboard') and public.module_on('financialDashboard') then
     result := result || jsonb_build_object('money', jsonb_build_object(
       'collectedToday', (select coalesce(sum(total_amount), 0) from public.bills
                          where payment_status = 'Paid' and public.parse_dmy(payment_date) = today),
@@ -2088,7 +2165,7 @@ begin
   end if;
 
   -- Fees the hospital owes (the roles that settle them).
-  if public.has_role(array['Super Admin', 'Admin', 'Accounts']) and public.page_allowed('payments') then
+  if public.has_role(array['Super Admin', 'Admin', 'Accounts']) and public.page_allowed('payments') and public.module_on('payments') then
     result := result || (select jsonb_build_object('feesOwed', jsonb_build_object(
       'doctorAmount', coalesce(sum(doctor_fee) filter (where doctor_fee_status = 'Pending' and attending_doctor_id is not null), 0),
       'doctorCases', count(*) filter (where doctor_fee is not null and doctor_fee_status = 'Pending' and attending_doctor_id is not null),
@@ -2106,7 +2183,7 @@ begin
   end if;
 
   -- Stock needing a refill (the Inventory roles).
-  if public.page_allowed('inventory') then
+  if public.page_allowed('inventory') and public.module_on('inventory') then
     -- Low: at or below the refill level, or less than two weeks' stock at the last 30 days' use.
     result := result || (with movements as (
         select coalesce(medication_id, material_id) as item_id, sum(quantity) as on_hand,
@@ -2126,7 +2203,7 @@ begin
   end if;
 
   -- Pharmacy orders waiting to be dispensed, and dispensed today.
-  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Pharmacist']) then
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Pharmacist']) and public.module_on('pharmacyOrders') then
     result := result || (select jsonb_build_object('pharmacy', jsonb_build_object(
       'waiting', count(*) filter (where status = 'Requested'),
       'dispensedToday', count(*) filter (where status = 'Dispensed' and (dispensed_at at time zone tz)::date = today)))
@@ -2135,7 +2212,7 @@ begin
   end if;
 
   -- Lab requests: assigned to me, and waiting in the queue for a technician.
-  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Lab Technician']) then
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Lab Technician']) and public.module_on('labRequests') then
     result := result || (select jsonb_build_object('lab', jsonb_build_object(
       'mine', count(*) filter (where assigned_to_staff_id = me),
       'waiting', count(*) filter (where assigned_to_staff_id is null),
@@ -2523,6 +2600,285 @@ begin
   end if;
 end
 $$;
+
+-- -----------------------------------------------------------------------------
+-- Quick visits and camps: a fast check-up without full registration
+-- -----------------------------------------------------------------------------
+-- A quick visit is one person seen for vitals, an ECG or a few tests, in the hospital
+-- (Outpatient) or at a camp outside it (Camp). Camps are mostly free and used to bring people
+-- in, so a visit also records whether the person agreed to be contacted and where the lead
+-- stands. "Admit later" turns a visit into a registered patient (converted_patient_id).
+
+create sequence if not exists public.camps_seq;
+create table if not exists public.camps (
+  id          text primary key default 'camp_' || nextval('public.camps_seq'),
+  name        text not null,
+  camp_date   date not null default current_date,
+  place       text default '',
+  notes       text default '',
+  active      boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+do $$ begin create unique index if not exists camps_name_idx on public.camps (lower(trim(name)), camp_date);
+exception when unique_violation then raise notice 'camps_name_idx skipped: duplicate camps exist'; end $$;
+
+create sequence if not exists public.quick_visits_seq;
+create table if not exists public.quick_visits (
+  id                    text primary key default 'qv_' || nextval('public.quick_visits_seq'),
+  camp_id               text references public.camps (id) on delete set null,
+  visit_type            text not null default 'Outpatient',
+  visit_date            date not null default current_date,
+  name                  text not null,
+  age                   integer,
+  gender                text default '',
+  mobile_number         text default '',
+  bp_systolic           integer,
+  bp_diastolic          integer,
+  pulse                 integer,
+  temperature_f         numeric(5, 1),
+  spo2                  integer,
+  weight_kg             numeric(5, 1),
+  height_cm             numeric(5, 1),
+  blood_sugar           integer,
+  sugar_type            text default '',
+  ecg_result            text default 'Not done',
+  ecg_notes             text default '',
+  tests                 jsonb not null default '[]'::jsonb,   -- [{testId, name, price}]
+  notes                 text default '',
+  advice                text default '',
+  follow_up             boolean not null default false,
+  follow_up_note        text default '',
+  lead_status           text not null default 'New',
+  contact_consent       boolean not null default false,       -- OK to call about follow-up and offers
+  consent_given_at      timestamptz,                          -- agreed to have the check-up recorded
+  attachments           text[] not null default '{}',          -- ECG strips and reports
+  fee                   numeric(12, 2) not null default 0,
+  fee_paid              boolean not null default false,
+  converted_patient_id  bigint references public.patients (id) on delete set null,
+  created_by_staff_id   bigint references public.staff (id) on delete set null,
+  created_by_staff_name text,
+  created_at            timestamptz not null default now(),
+  constraint quick_visits_type_check check (visit_type in ('Camp', 'Outpatient')),
+  constraint quick_visits_ecg_check check (ecg_result in ('Not done', 'Normal', 'Abnormal', 'Needs review')),
+  constraint quick_visits_lead_check check (lead_status in ('New', 'Called', 'Booked', 'Not interested')),
+  constraint quick_visits_fee_check check (fee >= 0)
+);
+-- A visit can be linked to a patient record so everything about the person is in one place.
+-- patient_already_registered: they were already a patient when they came (a returning person),
+-- as opposed to being admitted because of the visit (what the insights count as a conversion).
+alter table public.quick_visits add column if not exists patient_already_registered boolean not null default false;
+create index if not exists quick_visits_patient_idx on public.quick_visits (converted_patient_id) where converted_patient_id is not null;
+create index if not exists quick_visits_date_idx on public.quick_visits (visit_date desc);
+create index if not exists quick_visits_camp_idx on public.quick_visits (camp_id);
+-- The same person is not entered twice on the same day for the same camp (or for the hospital).
+do $$ begin create unique index if not exists quick_visits_person_idx
+  on public.quick_visits (visit_date, lower(trim(name)), trim(coalesce(mobile_number, '')), coalesce(camp_id, ''));
+exception when unique_violation then raise notice 'quick_visits_person_idx skipped: duplicate visits exist'; end $$;
+
+-- Who recorded a visit is set by the database, not the browser.
+create or replace function public.stamp_quick_visit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.role() is distinct from 'service_role' then
+    if tg_op = 'INSERT' then
+      new.created_by_staff_id := public.current_staff_id();
+    else
+      new.created_by_staff_id := old.created_by_staff_id;
+    end if;
+    new.created_by_staff_name := (select name from public.staff where id = new.created_by_staff_id);
+  end if;
+  -- The time the person agreed to have the check-up recorded (the form will not save without it).
+  if tg_op = 'INSERT' then
+    new.consent_given_at := coalesce(new.consent_given_at, now());
+  else
+    new.consent_given_at := old.consent_given_at;
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists quick_visits_stamp on public.quick_visits;
+create trigger quick_visits_stamp before insert or update on public.quick_visits
+  for each row execute function public.stamp_quick_visit();
+
+alter table public.camps enable row level security;
+alter table public.quick_visits enable row level security;
+do $$
+declare t text;
+begin
+  foreach t in array array['camps', 'quick_visits'] loop
+    execute format('drop policy if exists %1$s_select on public.%1$s', t);
+    execute format('drop policy if exists %1$s_insert on public.%1$s', t);
+    execute format('drop policy if exists %1$s_update on public.%1$s', t);
+    execute format('drop policy if exists %1$s_delete on public.%1$s', t);
+    execute format('create policy %1$s_select on public.%1$s for select to authenticated using ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_insert on public.%1$s for insert to authenticated with check ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_update on public.%1$s for update to authenticated using ((select public.is_active_staff())) with check ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_delete on public.%1$s for delete to authenticated using ((select public.has_role(array[''Super Admin'', ''Admin''])))', t);
+  end loop;
+end
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Insurance and Aarogyasri: scheme details on the patient, claims, and bills split in two
+-- -----------------------------------------------------------------------------
+-- A bill can have an insurer share (insurer_amount, claimed from the insurer) and a patient
+-- share (the rest). The bill is Paid only when both are in: the patient's share is paid
+-- (patient_share_paid) and the claim it belongs to is Settled (insurer_received). The database
+-- works out payment_status from those two facts for insured bills, so it cannot be Paid while
+-- the insurer still owes money. Bills without an insurer share behave exactly as before.
+
+
+create or replace function public.bills_insurance_status() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  claim_status text;
+begin
+  new.insurer_amount := least(greatest(coalesce(new.insurer_amount, 0), 0), coalesce(new.total_amount, 0));
+  if new.insurer_amount <= 0 then
+    new.patient_share_paid := false;
+    new.insurer_received := false;
+    return new;
+  end if;
+  select status into claim_status from public.insurance_claims where id = new.insurance_claim_id;
+  new.insurer_received := coalesce(claim_status = 'Settled', false);
+  if new.payment_status = 'Cancelled' then
+    return new;
+  end if;
+  -- Whoever takes payment marks the bill Paid (or Unpaid again) for the patient's share.
+  if tg_op = 'INSERT' or new.payment_status is distinct from old.payment_status then
+    if new.payment_status = 'Paid' then new.patient_share_paid := true;
+    elsif new.payment_status = 'Unpaid' then new.patient_share_paid := false;
+    end if;
+  end if;
+  new.payment_status := case
+    when new.patient_share_paid and new.insurer_received then 'Paid'
+    when new.patient_share_paid or new.insurer_received then 'Partially Paid'
+    else 'Unpaid' end;
+  if new.payment_status = 'Paid' then
+    new.payment_date := coalesce(nullif(new.payment_date, ''), to_char((now() at time zone 'Asia/Kolkata')::date, 'DD/MM/YYYY'));
+  end if;
+  return new;
+end
+$$;
+-- Named to run before the other checks on bills, so they see the worked-out status.
+drop trigger if exists bills_a_insurance_status on public.bills;
+create trigger bills_a_insurance_status before insert or update on public.bills
+  for each row execute function public.bills_insurance_status();
+
+-- Claims: who made it, when it changed, and the bills it covers follow its status.
+create or replace function public.insurance_claim_stamp() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.role() is distinct from 'service_role' then
+    if tg_op = 'INSERT' then
+      new.created_by_staff_id := public.current_staff_id();
+      new.created_by_staff_name := (select name from public.staff where id = new.created_by_staff_id);
+    else
+      new.created_by_staff_id := old.created_by_staff_id;
+      new.created_by_staff_name := old.created_by_staff_name;
+    end if;
+  end if;
+  if new.status = 'Settled' then
+    new.received_on := coalesce(new.received_on, (now() at time zone 'Asia/Kolkata')::date);
+  end if;
+  new.updated_at := now();
+  return new;
+end
+$$;
+drop trigger if exists insurance_claims_stamp on public.insurance_claims;
+create trigger insurance_claims_stamp before insert or update on public.insurance_claims
+  for each row execute function public.insurance_claim_stamp();
+
+create or replace function public.insurance_claim_sync_bills() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- The bills' own trigger works out their status again; this one update is allowed to change it.
+  perform set_config('seva.insurance_sync', 'on', true);
+  update public.bills set insurance_claim_id = insurance_claim_id where insurance_claim_id = new.id;
+  perform set_config('seva.insurance_sync', '', true);
+  return new;
+end
+$$;
+drop trigger if exists insurance_claims_sync_bills on public.insurance_claims;
+create trigger insurance_claims_sync_bills after update of status on public.insurance_claims
+  for each row when (old.status is distinct from new.status) execute function public.insurance_claim_sync_bills();
+
+alter table public.insurance_claims enable row level security;
+drop policy if exists insurance_claims_select on public.insurance_claims;
+drop policy if exists insurance_claims_insert on public.insurance_claims;
+drop policy if exists insurance_claims_update on public.insurance_claims;
+drop policy if exists insurance_claims_delete on public.insurance_claims;
+create policy insurance_claims_select on public.insurance_claims for select to authenticated
+  using ((select public.can_see_bills()));
+create policy insurance_claims_insert on public.insurance_claims for insert to authenticated
+  with check ((select public.can_see_bills()));
+create policy insurance_claims_update on public.insurance_claims for update to authenticated
+  using ((select public.can_see_bills())) with check ((select public.can_see_bills()));
+create policy insurance_claims_delete on public.insurance_claims for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
+-- Vitals to record on a quick visit, set up by the Admin: "the vitals of the hour"
+-- -----------------------------------------------------------------------------
+-- The fixed readings (BP, pulse, temperature, SpO2, weight, height, sugar) are columns of
+-- quick_visits. Anything else a camp or clinic wants to record (respiratory rate, peak flow,
+-- waist, a rapid test result ...) is a vital type; its readings are kept on the visit as
+-- custom_vitals, with the name and unit as they were that day, so renaming a vital later does
+-- not change old visits.
+create sequence if not exists public.vital_types_seq;
+create table if not exists public.vital_types (
+  id          text primary key default 'vt_' || nextval('public.vital_types_seq'),
+  name        text not null,
+  unit        text not null default '',
+  normal_low  numeric,
+  normal_high numeric,
+  active      boolean not null default true,
+  sort_order  integer not null default 0,
+  created_at  timestamptz not null default now(),
+  constraint vital_types_name_check check (length(trim(name)) > 0),
+  constraint vital_types_range_check check (normal_low is null or normal_high is null or normal_low <= normal_high)
+);
+do $$ begin
+  create unique index if not exists vital_types_name_idx on public.vital_types (lower(trim(name)));
+exception when unique_violation then
+  raise notice 'vital_types_name_idx skipped: duplicate vital names exist; remove them and run again.';
+end $$;
+
+alter table public.quick_visits add column if not exists custom_vitals jsonb not null default '[]';
+alter table public.quick_visits drop constraint if exists quick_visits_custom_vitals_check;
+alter table public.quick_visits add constraint quick_visits_custom_vitals_check check (jsonb_typeof(custom_vitals) = 'array');
+
+alter table public.vital_types enable row level security;
+drop policy if exists vital_types_select on public.vital_types;
+drop policy if exists vital_types_insert on public.vital_types;
+drop policy if exists vital_types_update on public.vital_types;
+drop policy if exists vital_types_delete on public.vital_types;
+create policy vital_types_select on public.vital_types for select to authenticated
+  using ((select public.is_active_staff()));
+create policy vital_types_insert on public.vital_types for insert to authenticated
+  with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_types_update on public.vital_types for update to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin']))) with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_types_delete on public.vital_types for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
+-- Speed for the everyday screens
+-- -----------------------------------------------------------------------------
+-- Quick visits are read newest first, usually for a date range: one index serves the order and the range.
+create index if not exists quick_visits_date_created_idx on public.quick_visits (visit_date desc, created_at desc);
+drop index if exists public.quick_visits_date_idx;
+-- "Collected today / this month" reads Paid bills by the day they were paid.
+create index if not exists bills_paid_on_idx on public.bills ((public.parse_dmy(payment_date))) where payment_status = 'Paid';
+-- The unpaid and partly paid bills (billing list filter, dashboard, patient pages).
+create index if not exists bills_open_idx on public.bills (patient_id) where payment_status in ('Unpaid', 'Partially Paid');
+-- People seen per camp, counted in the database instead of reading every visit.
+create or replace function public.camp_visit_counts() returns table (camp_id text, visits bigint)
+language sql stable security invoker set search_path = public as $$
+  select camp_id, count(*) from public.quick_visits where camp_id is not null group by camp_id
+$$;
+revoke all on function public.camp_visit_counts() from public;
+grant execute on function public.camp_visit_counts() to authenticated;
 
 -- Tell the API to pick up the changes straight away.
 notify pgrst, 'reload schema';

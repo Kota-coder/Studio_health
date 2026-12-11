@@ -22,6 +22,11 @@ import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
+import type { Camp, QuickVisit, VitalType } from '@/types/quickVisit';
+import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
+
+// A patient who may be the person on a quick visit, and why (same mobile number or same name).
+export type PatientMatch = Pick<Patient, 'id' | 'firstName' | 'lastName' | 'dateOfBirth' | 'mobileNumber' | 'gender'> & { reason: 'mobile' | 'name' };
 import type { BillItem, BillItemBatch } from '@/types/billing';
 import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
@@ -64,6 +69,7 @@ function checkDeleted(result: { data: unknown; error: { message: string } | null
 // Plain words for the "already exists" errors the database raises (see the unique indexes in the schema).
 const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/vendors_name_idx/, 'A vendor with this name already exists.'],
+  [/vital_types_name_idx/, 'A vital with this name already exists.'],
   [/vendors_gstin_idx/, 'Another vendor already has this GSTIN.'],
   [/medications_name_idx/, 'A medicine with this name and unit already exists.'],
   [/materials_name_idx/, 'A material with this name already exists.'],
@@ -71,6 +77,8 @@ const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/referring_doctors_name_idx/, 'A referring doctor with this name and phone number already exists.'],
   [/purchase_invoices_number_idx/, 'This invoice number is already recorded for this vendor.'],
   [/stock_batches_batch_idx/, 'The same batch number appears twice for one medicine on this invoice.'],
+  [/camps_name_idx/, 'A camp with this name and date already exists.'],
+  [/quick_visits_person_idx/, 'This person is already recorded for this day (same name and mobile number).'],
   [/staff_email_key/, 'A staff member with this email already exists.'],
   [/departments_name_key/, 'A department with this name already exists.'],
   [/payment_methods_name_key/, 'A payment method with this name already exists.'],
@@ -188,6 +196,91 @@ export const materials = {
   async get(id: string) { const m = await materialTable.get(id); return m && { ...m, reorderLevel: numberOrNull(m.reorderLevel) }; },
 };
 export const vendors = table<Vendor>('vendors', 'name', [], REFERENCE_TTL);
+export const camps = table<Camp>('camps', 'camp_date', ['created_at'], REFERENCE_TTL);
+// The extra vitals a hospital records on quick visits (Setup → Vitals); active ones show on the form.
+const vitalTable = table<VitalType>('vital_types', 'sort_order', ['created_at'], REFERENCE_TTL);
+const vitalFromRow = (v: VitalType): VitalType => ({ ...v, normalLow: numberOrNull(v.normalLow), normalHigh: numberOrNull(v.normalHigh), sortOrder: Number(v.sortOrder ?? 0) });
+export const vitalTypes = {
+  ...vitalTable,
+  async list(): Promise<VitalType[]> { return (await vitalTable.list()).map(vitalFromRow); },
+};
+// Insurance claims: what is claimed from an insurer or scheme such as Aarogyasri, and what came back.
+// Changing a claim's status updates the bills it covers, so their summaries are read again.
+const claimTable = table<InsuranceClaim>('insurance_claims', 'created_at', ['created_at', 'updated_at', 'created_by_staff_id', 'created_by_staff_name']);
+const claimFromRow = (c: InsuranceClaim): InsuranceClaim => ({
+  ...c, approvedAmount: numberOrNull(c.approvedAmount), receivedAmount: Number(c.receivedAmount ?? 0), documents: c.documents ?? [],
+});
+export const insuranceClaims = invalidatesOnWrite({
+  async list(): Promise<InsuranceClaim[]> { return (await claimTable.list()).map(claimFromRow).reverse(); },
+  async get(id: string): Promise<InsuranceClaim | null> { const c = await claimTable.get(id); return c ? claimFromRow(c) : null; },
+  async forPatient(patientId: number): Promise<InsuranceClaim[]> {
+    const rows = check(await db().from('insurance_claims').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }));
+    return (rows as Row[]).map(r => claimFromRow(fromRow<InsuranceClaim>(r)));
+  },
+  create: (claim: Omit<InsuranceClaim, 'id' | 'createdAt' | 'updatedAt'>) => claimTable.create(claim as Omit<InsuranceClaim, 'id'>),
+  update: (id: string, changes: Partial<InsuranceClaim>) => claimTable.update(id, changes),
+  remove: (id: string) => claimTable.remove(id),
+  // The bills that have an insurer share: what each claim covers and what is still owed.
+  async insuredBills(): Promise<InsuredBill[]> {
+    const rows = check(await db().from('bills').select('id, billing_code, patient_id, patient_name, bill_date, total_amount, insurer_amount, insurance_claim_id, payment_status, patient_share_paid, insurer_received')
+      .gt('insurer_amount', 0).order('created_at', { ascending: false }));
+    return (rows as Row[]).map(r => {
+      const b = fromRow<InsuredBill>(r);
+      return { ...b, totalAmount: Number(b.totalAmount), insurerAmount: Number(b.insurerAmount) };
+    });
+  },
+}, ['create', 'update', 'remove'], ['summary:', 'dashboard:']);
+
+export type InsuredBill = Pick<Bill, 'id' | 'billingCode' | 'patientId' | 'patientName' | 'billDate' | 'totalAmount' | 'insuranceClaimId' | 'paymentStatus' | 'patientSharePaid' | 'insurerReceived'> & { insurerAmount: number };
+
+// Quick visits: a fast check-up without registration (see quick_visits in the schema).
+const quickVisitTable = table<QuickVisit>('quick_visits', 'created_at', ['created_at', 'created_by_staff_name', 'created_by_staff_id', 'consent_given_at']);
+const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
+  ...v,
+  age: numberOrNull(v.age), bpSystolic: numberOrNull(v.bpSystolic), bpDiastolic: numberOrNull(v.bpDiastolic), pulse: numberOrNull(v.pulse),
+  temperatureF: numberOrNull(v.temperatureF), spo2: numberOrNull(v.spo2), weightKg: numberOrNull(v.weightKg), heightCm: numberOrNull(v.heightCm),
+  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
+});
+export const quickVisits = {
+  ...quickVisitTable,
+  // Newest first, for a date range (yyyy-MM-dd, both ends inclusive). Without a range it is the
+  // latest 2000 visits, so the list never grows without limit as camps add people every day.
+  async list(filter?: { from?: string; to?: string; limit?: number }): Promise<QuickVisit[]> {
+    let query = db().from('quick_visits').select('*');
+    if (filter?.from) query = query.gte('visit_date', filter.from);
+    if (filter?.to) query = query.lte('visit_date', filter.to);
+    const rows = check(await query.order('visit_date', { ascending: false }).order('created_at', { ascending: false }).limit(filter?.limit ?? 2000));
+    return (rows as Row[]).map(r => quickVisitFromRow(fromRow<QuickVisit>(r)));
+  },
+  // How many people each camp has seen (counted in the database).
+  async campCounts(): Promise<Map<string, number>> {
+    const rows = check(await db().rpc('camp_visit_counts')) as Array<{ camp_id: string; visits: number | string }>;
+    return new Map(rows.map(r => [r.camp_id, Number(r.visits)]));
+  },
+  async get(id: string) { const v = await quickVisitTable.get(id); return v && quickVisitFromRow(v); },
+  async create(obj: Omit<QuickVisit, 'id'>) { return quickVisitFromRow(await quickVisitTable.create(obj)); },
+  async update(id: string, changes: Partial<QuickVisit>) { return quickVisitFromRow(await quickVisitTable.update(id, changes)); },
+  // Everything recorded for one patient, newest first.
+  async forPatient(patientId: number): Promise<QuickVisit[]> {
+    const rows = check(await db().from('quick_visits').select('*').eq('converted_patient_id', patientId).order('visit_date', { ascending: false }));
+    return (rows as Row[]).map(r => quickVisitFromRow(fromRow<QuickVisit>(r)));
+  },
+  // Visits not yet linked to anyone that look like this patient: the same mobile number, or the same full name.
+  async unlinkedMatches(p: { firstName: string; lastName: string; mobileNumber?: string }): Promise<Array<QuickVisit & { reason: 'mobile' | 'name' }>> {
+    const esc = (v: string) => v.trim().replace(/[%_,()*]/g, ' ');
+    const digits = (p.mobileNumber ?? '').replace(/\D/g, '').slice(-10);
+    const found = new Map<string, QuickVisit & { reason: 'mobile' | 'name' }>();
+    if (digits.length >= 7) {
+      const rows = check(await db().from('quick_visits').select('*').is('converted_patient_id', null).ilike('mobile_number', `%${digits}`).limit(20));
+      for (const r of rows as Row[]) { const v = quickVisitFromRow(fromRow<QuickVisit>(r)); found.set(v.id, { ...v, reason: 'mobile' }); }
+    }
+    if (p.firstName.trim() && p.lastName.trim()) {
+      const rows = check(await db().from('quick_visits').select('*').is('converted_patient_id', null).ilike('name', `${esc(p.firstName)} ${esc(p.lastName)}`).limit(20));
+      for (const r of rows as Row[]) { const v = quickVisitFromRow(fromRow<QuickVisit>(r)); if (!found.has(v.id)) found.set(v.id, { ...v, reason: 'name' }); }
+    }
+    return [...found.values()].sort((a, b) => b.visitDate.localeCompare(a.visitDate));
+  },
+};
 // The Super Admin's other hospitals (links only; see hospital_links in the schema).
 export const hospitalLinks = table<HospitalLink>('hospital_links', 'sort_order', ['created_at'], REFERENCE_TTL);
 const testCatalogTable = table<MedicalTestCatalogItem>('medical_test_catalog', 'name', [], REFERENCE_TTL);
@@ -577,6 +670,7 @@ export interface HomeSummary {
   lab?: { mine: number; waiting: number; urgent: number };
   pharmacy?: { waiting: number; dispensedToday: number };
   approvals?: { pending: number }; // Super Admin: discounts waiting for approval
+  visits?: { today: number; camp: number; outpatient: number; followUps: number }; // quick visits seen today
 }
 
 export function homeSummary(): Promise<HomeSummary | null> {
@@ -696,6 +790,23 @@ export const patients = invalidatesOnWrite({
     return (rows as Row[]).map(r => fromRow<Patient>(r)).filter(x => x.id !== excludeId
       && ((!!p.dateOfBirth && x.dateOfBirth === p.dateOfBirth) || (digits(p.mobileNumber).length >= 7 && digits(x.mobileNumber) === digits(p.mobileNumber))));
   },
+  // Patients who may be the person on a quick visit: the same mobile number, or the same full name.
+  async findMatchesForPerson(p: { name: string; mobileNumber?: string }): Promise<PatientMatch[]> {
+    const esc = (v: string) => v.trim().replace(/[%_,()*]/g, ' ');
+    const cols = 'id, first_name, last_name, date_of_birth, mobile_number, gender';
+    const digits = (p.mobileNumber ?? '').replace(/\D/g, '').slice(-10);
+    const found = new Map<number, PatientMatch>();
+    if (digits.length >= 7) {
+      const rows = check(await db().from('patients').select(cols).ilike('mobile_number', `%${digits}`).limit(10));
+      for (const r of rows as Row[]) { const x = fromRow<Patient>(r); found.set(x.id, { ...x, reason: 'mobile' }); }
+    }
+    const [first, ...rest] = p.name.trim().split(/\s+/);
+    if (first && rest.length > 0) {
+      const rows = check(await db().from('patients').select(cols).ilike('first_name', esc(first)).ilike('last_name', esc(rest.join(' '))).limit(10));
+      for (const r of rows as Row[]) { const x = fromRow<Patient>(r); if (!found.has(x.id)) found.set(x.id, { ...x, reason: 'name' }); }
+    }
+    return [...found.values()];
+  },
   // Patients discharged before that, optionally only those whose name matches.
   async listOlderDischarged(nameSearch?: string): Promise<Patient[]> {
     const since = new Date(Date.now() - DISCHARGED_DAYS * 86400000).toISOString();
@@ -725,6 +836,12 @@ export const patients = invalidatesOnWrite({
     if (ids) query = query.in('id', ids.length ? ids : [0]);
     else query = query.or(`condition.neq.Discharged,updated_at.gte.${new Date(Date.now() - DISCHARGED_DAYS * 86400000).toISOString()}`);
     return (check(await query) as Row[]).map(patientFromRow);
+  },
+
+  // The scheme a patient is insured under, for bills that are partly claimed from an insurer.
+  async insuranceOf(id: number): Promise<{ scheme: InsuranceScheme; insurerName: string }> {
+    const row = check(await db().from('patients').select('insurance_scheme, insurer_name').eq('id', id).maybeSingle()) as Row | null;
+    return { scheme: (row?.insurance_scheme as InsuranceScheme) ?? 'None', insurerName: (row?.insurer_name as string) ?? '' };
   },
 
   // Patients still in care per department (one small column, counted here).
@@ -1018,12 +1135,18 @@ function billFromRow(row: Row): Bill {
   bill.discountAmount = Number(bill.discountAmount ?? 0);
   bill.discountPercent = numberOrNull(bill.discountPercent);
   bill.discountStatus = bill.discountStatus ?? 'None';
+  bill.insurerAmount = Number(bill.insurerAmount ?? 0);
+  bill.collectedAmount = Number(bill.collectedAmount ?? 0);
   bill.auditLog = [];
   return bill;
 }
 
+// Worked out by the database; never written from the app.
+const BILL_DERIVED_COLUMNS = ['collected_amount', 'patient_share_paid', 'insurer_received'];
+
 const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, discount_status, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
-  + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at';
+  + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at, '
+  + 'insurer_amount, insurance_claim_id, patient_share_paid, insurer_received, collected_amount';
 
 export const bills = invalidatesOnWrite({
   // brief: only what a list row shows (no items or attachments), for the Billing list.
@@ -1048,7 +1171,9 @@ export const bills = invalidatesOnWrite({
   },
 
   async create(fields: BillFields, auditDetails?: string): Promise<Bill> {
-    const row = check(await db().from('bills').insert(toRow(fields)).select().single());
+    const insertRow = toRow(fields);
+    for (const key of BILL_DERIVED_COLUMNS) delete insertRow[key];
+    const row = check(await db().from('bills').insert(insertRow).select().single());
     const bill = billFromRow(row as Row);
     await addAuditEntry('bill', bill.id, 'Bill Created', auditDetails ?? `Bill ${bill.id} created.`);
     return bill;
@@ -1057,6 +1182,7 @@ export const bills = invalidatesOnWrite({
   async update(id: string, changes: Partial<BillFields>, audit: { actionType: string; details: string }): Promise<void> {
     const row = toRow(changes);
     delete row.id; delete row.created_at; delete row.audit_log;
+    for (const key of BILL_DERIVED_COLUMNS) delete row[key];
     check(await db().from('bills').update(row).eq('id', id));
     await addAuditEntry('bill', id, audit.actionType, audit.details);
   },

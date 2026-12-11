@@ -60,4 +60,11 @@ export interface Bill {
   // Who processed the bill. Set to whoever creates it; only the Super Admin can choose someone else.
   processedByStaffId?: number | null;
   processedByStaffName?: string | null; // Filled in by the database from the staff record
+  // Insurance: part of the bill can be claimed from the insurer; the patient pays the rest. The
+  // bill counts as Paid only once the patient's share is paid and the insurer's claim is settled.
+  insurerAmount?: number;
+  insuranceClaimId?: string | null;
+  patientSharePaid?: boolean; // worked out by the database
+  insurerReceived?: boolean; // worked out by the database: the claim is Settled
+  collectedAmount?: number; // worked out by the database: what has actually come in
 }

@@ -60,7 +60,8 @@ export function PatientOverview({ patient, staff, requests, orders, bills, showB
   const openTests = requests.filter(isOpenRequest);
   const waitingMeds = orders.filter(o => o.status === 'Requested');
   const unpaid = bills.filter(b => b.paymentStatus === 'Unpaid' || b.paymentStatus === 'Partially Paid');
-  const unpaidTotal = unpaid.reduce((sum, b) => sum + b.totalAmount * (b.paymentStatus === 'Partially Paid' ? 0.5 : 1), 0);
+  // What is still owed: the bill less what has come in (half of a partly paid bill that has no insurer share).
+  const unpaidTotal = unpaid.reduce((sum, b) => sum + b.totalAmount - (b.collectedAmount ?? (b.paymentStatus === 'Partially Paid' ? b.totalAmount * 0.5 : 0)), 0);
   const recentTests = [...(patient.tests ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 4);
   const latestNote = [...(patient.careNotes ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 
