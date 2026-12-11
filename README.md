@@ -321,6 +321,7 @@ database enforces the same rules with row level security.
 ### Vendor bills, batches and the pharmacy report
 
 - **Vendor Bills** (Pharmacy & Stock): record a supplier invoice (vendor, GSTIN, invoice number and date, cash/credit, discount, GST) and one line per batch (batch number, expiry, manufacturer, HSN, pack, MRP, quantity, free quantity, rate, discount %, GST %). Each line adds that batch to stock. **Scan invoice** reads a photo or PDF with AI Assist and fills the form as a draft; check every line and match it to a pharmacy item before saving. Quantities must be in the pharmacy item's own unit.
+- **Purpose of a medicine:** type it, or link the medicine to one or more Care Note Templates (a medicine can have many), or both. With only links, the lists show the template names as the purpose. Re-run the schema file to add the `treatment_template_ids` column.
 - **Dispensing** takes medicines from batches, earliest expiry first; expired batches are never used. Anything not covered by a batch still comes out of the medicine's stock, without a batch.
 - **Pharmacy Report**: *Dispensed to patients* (filter by date, medicine, batch, supplier, manufacturer, patient, payment, schedule, expiry) and *Stock by batch* (remaining, expiry highlighting). Both export to CSV.
 - Re-run `supabase/migrations/20261016000000_seva_schema.sql` on each hospital's database to add the new tables and views.

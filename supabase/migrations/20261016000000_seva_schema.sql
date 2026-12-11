@@ -704,6 +704,10 @@ alter table public.medications         add column if not exists cost_price    nu
 alter table public.medications         add column if not exists selling_price numeric(12, 2);
 alter table public.medical_test_catalog add column if not exists cost_price    numeric(12, 2);
 alter table public.medical_test_catalog add column if not exists selling_price numeric(12, 2);
+-- The care note templates a medicine is for (any number). The "treatment" text stays the purpose shown in
+-- lists: what was typed, or the linked template names when nothing was typed. Ids, not names, so a renamed
+-- template stays linked; a deleted template simply stops matching.
+alter table public.medications add column if not exists treatment_template_ids text[] not null default '{}';
 -- Drug schedule: OTC, H, H1, H2 or X (empty: not recorded).
 alter table public.medications add column if not exists drug_schedule text;
 alter table public.medications drop constraint if exists medications_drug_schedule_check;

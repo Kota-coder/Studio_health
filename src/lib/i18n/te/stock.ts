@@ -616,4 +616,10 @@ export const STOCK: Record<string, string> = {
   'Payment method': 'చెల్లింపు పద్ధతి',
   'Choose the payment method': 'చెల్లింపు పద్ధతిని ఎంచుకోండి',
   'Quick visit': 'క్విక్ విజిట్',
+  'Purpose': 'ఉద్దేశ్యం',
+  'e.g., Fever, blood pressure, infection': 'ఉదా., జ్వరం, రక్తపోటు, ఇన్ఫెక్షన్',
+  'Type the purpose, or link care templates below, or both. Linking needs no typing.': 'ఉద్దేశ్యాన్ని టైప్ చేయండి, లేదా కింద కేర్ టెంప్లేట్లను లింక్ చేయండి, లేదా రెండూ. లింక్ చేస్తే టైప్ చేయనవసరం లేదు.',
+  'Care templates this medicine is for': 'ఈ మందు ఉపయోగించే కేర్ టెంప్లేట్లు',
+  '{n} linked': '{n} లింక్ చేయబడ్డాయి',
+  '{n} care templates': '{n} కేర్ టెంప్లేట్లు',
 };
