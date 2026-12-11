@@ -920,6 +920,21 @@ create index if not exists audit_log_entity_idx on public.audit_log (entity_type
 create index if not exists payment_transactions_bill_idx on public.payment_transactions (bill_id);
 create index if not exists stock_movements_medication_idx on public.stock_movements (medication_id, created_at desc) where medication_id is not null;
 create index if not exists stock_movements_material_idx on public.stock_movements (material_id, created_at desc) where material_id is not null;
+-- No repeats of reference data. Each index is skipped (with a notice) if the data already holds
+-- duplicates, so this file can still be re-run; clean the duplicates up, then run it again.
+do $$ begin create unique index if not exists vendors_name_idx on public.vendors (lower(trim(name)));
+exception when unique_violation then raise notice 'vendors_name_idx skipped: duplicate vendor names exist'; end $$;
+do $$ begin create unique index if not exists vendors_gstin_idx on public.vendors (upper(trim(gstin))) where coalesce(trim(gstin), '') <> '';
+exception when unique_violation then raise notice 'vendors_gstin_idx skipped: duplicate GSTINs exist'; end $$;
+do $$ begin create unique index if not exists medications_name_idx on public.medications (lower(trim(name)), lower(trim(coalesce(unit_of_measure, ''))));
+exception when unique_violation then raise notice 'medications_name_idx skipped: duplicate medicines exist'; end $$;
+do $$ begin create unique index if not exists materials_name_idx on public.materials (lower(trim(name)));
+exception when unique_violation then raise notice 'materials_name_idx skipped: duplicate materials exist'; end $$;
+do $$ begin create unique index if not exists medical_test_catalog_name_idx on public.medical_test_catalog (lower(trim(name)), lower(trim(coalesce(category, ''))));
+exception when unique_violation then raise notice 'medical_test_catalog_name_idx skipped: duplicate tests exist'; end $$;
+do $$ begin create unique index if not exists referring_doctors_name_idx on public.referring_doctors (lower(trim(name)), trim(coalesce(phone_number, '')));
+exception when unique_violation then raise notice 'referring_doctors_name_idx skipped: duplicate referring doctors exist'; end $$;
+create unique index if not exists stock_batches_batch_idx on public.stock_batches (invoice_id, medication_id, lower(trim(batch_no)));
 create unique index if not exists purchase_invoices_number_idx on public.purchase_invoices (lower(trim(vendor_name)), lower(trim(invoice_number)));
 create index if not exists purchase_invoices_date_idx on public.purchase_invoices (invoice_date desc);
 create index if not exists stock_batches_invoice_idx on public.stock_batches (invoice_id);

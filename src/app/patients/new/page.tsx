@@ -183,6 +183,12 @@ export default function RegisterPatientPage() {
 
     setIsSaving(true);
     try {
+      // A repeat registration is the commonest data error: ask before saving a likely duplicate.
+      const similar = await patientsRepo.findPossibleDuplicates(patientData, editingId ?? undefined).catch(() => []);
+      if (similar.length > 0 && !window.confirm(`${similar.map(x => `${x.firstName} ${x.lastName} (ID ${patientDisplayId(x.id)})`).join(', ')} ${similar.length === 1 ? 'is' : 'are'} already registered with the same name and the same date of birth or mobile number.\n\nSave ${name} as a new record anyway?`)) {
+        setIsSaving(false);
+        return;
+      }
       let id: number;
       if (editingId !== null) {
         id = editingId;
