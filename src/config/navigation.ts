@@ -3,7 +3,7 @@
 // The menu, the page guard (components/page-guard.tsx) and the page titles all come from here.
 import {
   AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList, ShieldCheck,
-  FileSpreadsheet, HeartHandshake, HeartPulse, Tent, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
+  FileSpreadsheet, HeartHandshake, BarChart3, HeartPulse, Tent, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { mayOpenPage, type PageAccess, type PageKey } from '@/config/permissions';
@@ -27,6 +27,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Patient Dashboard', icon: LayoutDashboard, section: 'Patients', page: 'dashboard' },
   { href: '/patients/new', label: 'Register Patient', icon: ClipboardPlus, section: 'Patients', page: 'dashboard' },
   { href: '/quick-visits', label: 'Quick Visits', icon: HeartPulse, section: 'Patients', page: 'quickVisits', module: 'quickVisits' },
+  { href: '/quick-visits/insights', label: 'Visit Insights', icon: BarChart3, section: 'Patients', page: 'visitInsights', module: 'quickVisits' },
   { href: '/camps', label: 'Camps', icon: Tent, section: 'Patients', page: 'camps', module: 'quickVisits' },
   { href: '/lab', label: 'Lab Requests', icon: Microscope, section: 'Patients', page: 'lab', module: 'labRequests', duties: ['requestTests', 'performTests'] },
   { href: '/referring-doctors', label: 'Referring Doctors', icon: HeartHandshake, section: 'Patients', page: 'referringDoctors', module: 'referringDoctors' },

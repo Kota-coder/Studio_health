@@ -15,10 +15,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { ImageAttachments } from '@/components/registration/image-attachments';
 import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
+import { PatientMatchList } from '@/components/quick-visit-link';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { camps as campsRepo, quickVisits as visitsRepo, testCatalog } from '@/lib/data';
-import { formatINR } from '@/lib/format';
+import { camps as campsRepo, patients as patientsRepo, quickVisits as visitsRepo, testCatalog, type PatientMatch } from '@/lib/data';
+import { formatINR, patientDisplayId } from '@/lib/format';
 import { enqueue, offlineSupported } from '@/lib/offline/queue';
 import { isNetworkError, loadRefData, saveRefData } from '@/lib/offline/refdata';
 import { sellingPriceOf } from '@/lib/pricing';
@@ -76,6 +77,9 @@ export default function QuickVisitFormPage() {
   const [errors, setErrors] = useState<string[]>([]);
   const [savedCount, setSavedCount] = useState(0);
   const queue = useOfflineQueue();
+  // The patient record this person turns out to be (they came before and are already registered).
+  const [link, setLink] = useState<{ id: number; label: string } | null>(null);
+  const [matches, setMatches] = useState<PatientMatch[]>([]);
 
   useEffect(() => {
     // Camps and the price list are kept on the device so this screen also opens without internet.
@@ -100,6 +104,7 @@ export default function QuickVisitFormPage() {
         if (editId && !visit) { toast({ title: t('Visit not found'), variant: 'destructive' }); router.replace('/quick-visits'); return; }
         if (visit) {
           setExisting(visit);
+          if (visit.convertedPatientId) setLink({ id: visit.convertedPatientId, label: `${t('Patient')} ${patientDisplayId(visit.convertedPatientId)}` });
           setVisitType(visit.visitType); setCampId(visit.campId ?? ''); setVisitDate(visit.visitDate);
           setF({
             name: visit.name, age: visit.age?.toString() ?? '', gender: visit.gender ?? '', mobile: visit.mobileNumber ?? '',
@@ -118,6 +123,18 @@ export default function QuickVisitFormPage() {
   }, [editId, router, toast, t]);
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setF(prev => ({ ...prev, [key]: value }));
+
+  // Looks for an existing patient with the same mobile number or full name while the details are
+  // typed, so a returning person is linked to their record instead of becoming a stranger.
+  useEffect(() => {
+    if (link || !queue.online) { setMatches([]); return; }
+    const digits = f.mobile.replace(/\D/g, '');
+    if (digits.length < 7 && f.name.trim().split(/\s+/).length < 2) { setMatches([]); return; }
+    const timer = setTimeout(() => {
+      patientsRepo.findMatchesForPerson({ name: f.name, mobileNumber: f.mobile }).then(setMatches).catch(() => setMatches([]));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [f.name, f.mobile, link, queue.online]);
 
   // Camp visits are free unless a fee is typed; outpatient visits total the ticked tests until the fee is edited.
   const testsTotal = chosen.reduce((sum, x) => sum + x.price, 0);
@@ -173,9 +190,10 @@ export default function QuickVisitFormPage() {
       ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: chosen, notes: f.notes.trim(), advice: f.advice.trim(),
       followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
       attachments, fee: num(fee) ?? 0, feePaid: (num(fee) ?? 0) > 0 && feePaid,
+      convertedPatientId: link?.id ?? null, patientAlreadyRegistered: link ? (existing?.convertedPatientId === link.id ? !!existing.patientAlreadyRegistered : true) : false,
     });
     const clearForNext = () => {
-      setF(EMPTY);
+      setF(EMPTY); setLink(null); setMatches([]);
       setEcgImages([]); setChosen([]); setTestSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
       setSavedCount(c => c + 1);
       setSaving(false);
@@ -278,6 +296,21 @@ export default function QuickVisitFormPage() {
             <Label htmlFor="qvMobile">{t('Mobile number')}</Label>
             <Input id="qvMobile" type="tel" inputMode="tel" value={f.mobile} onChange={e => set('mobile', e.target.value)} />
           </div>
+          {(link || matches.length > 0) && (
+            <div className="col-span-2 grid gap-2 rounded-md border border-primary/40 bg-primary/5 p-3 md:col-span-4">
+              {link ? (
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span>{t('Linked to')} <strong>{link.label}</strong>. {t('This check-up will be on their patient record.')}</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setLink(null)}>{t('Remove link')}</Button>
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm font-medium">{t('Already a patient here? Link this check-up to their record.')}</p>
+                  <PatientMatchList matches={matches} onPick={m => { setLink({ id: m.id, label: `${m.firstName} ${m.lastName} (ID ${patientDisplayId(m.id)})` }); setMatches([]); }} />
+                </>
+              )}
+            </div>
+          )}
           <div className="col-span-2">
             <Label htmlFor="qvDate">{t('Date')}</Label>
             <Input id="qvDate" type="date" value={visitDate} max={today()} onChange={e => setVisitDate(e.target.value)} />

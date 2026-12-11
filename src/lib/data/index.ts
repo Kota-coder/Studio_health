@@ -23,6 +23,9 @@ import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
 import type { Camp, QuickVisit } from '@/types/quickVisit';
+
+// A patient who may be the person on a quick visit, and why (same mobile number or same name).
+export type PatientMatch = Pick<Patient, 'id' | 'firstName' | 'lastName' | 'dateOfBirth' | 'mobileNumber' | 'gender'> & { reason: 'mobile' | 'name' };
 import type { BillItem, BillItemBatch } from '@/types/billing';
 import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
@@ -207,6 +210,26 @@ export const quickVisits = {
   async get(id: string) { const v = await quickVisitTable.get(id); return v && quickVisitFromRow(v); },
   async create(obj: Omit<QuickVisit, 'id'>) { return quickVisitFromRow(await quickVisitTable.create(obj)); },
   async update(id: string, changes: Partial<QuickVisit>) { return quickVisitFromRow(await quickVisitTable.update(id, changes)); },
+  // Everything recorded for one patient, newest first.
+  async forPatient(patientId: number): Promise<QuickVisit[]> {
+    const rows = check(await db().from('quick_visits').select('*').eq('converted_patient_id', patientId).order('visit_date', { ascending: false }));
+    return (rows as Row[]).map(r => quickVisitFromRow(fromRow<QuickVisit>(r)));
+  },
+  // Visits not yet linked to anyone that look like this patient: the same mobile number, or the same full name.
+  async unlinkedMatches(p: { firstName: string; lastName: string; mobileNumber?: string }): Promise<Array<QuickVisit & { reason: 'mobile' | 'name' }>> {
+    const esc = (v: string) => v.trim().replace(/[%_,()*]/g, ' ');
+    const digits = (p.mobileNumber ?? '').replace(/\D/g, '').slice(-10);
+    const found = new Map<string, QuickVisit & { reason: 'mobile' | 'name' }>();
+    if (digits.length >= 7) {
+      const rows = check(await db().from('quick_visits').select('*').is('converted_patient_id', null).ilike('mobile_number', `%${digits}`).limit(20));
+      for (const r of rows as Row[]) { const v = quickVisitFromRow(fromRow<QuickVisit>(r)); found.set(v.id, { ...v, reason: 'mobile' }); }
+    }
+    if (p.firstName.trim() && p.lastName.trim()) {
+      const rows = check(await db().from('quick_visits').select('*').is('converted_patient_id', null).ilike('name', `${esc(p.firstName)} ${esc(p.lastName)}`).limit(20));
+      for (const r of rows as Row[]) { const v = quickVisitFromRow(fromRow<QuickVisit>(r)); if (!found.has(v.id)) found.set(v.id, { ...v, reason: 'name' }); }
+    }
+    return [...found.values()].sort((a, b) => b.visitDate.localeCompare(a.visitDate));
+  },
 };
 // The Super Admin's other hospitals (links only; see hospital_links in the schema).
 export const hospitalLinks = table<HospitalLink>('hospital_links', 'sort_order', ['created_at'], REFERENCE_TTL);
@@ -715,6 +738,23 @@ export const patients = invalidatesOnWrite({
     const digits = (v?: string) => (v ?? '').replace(/\D/g, '').slice(-10);
     return (rows as Row[]).map(r => fromRow<Patient>(r)).filter(x => x.id !== excludeId
       && ((!!p.dateOfBirth && x.dateOfBirth === p.dateOfBirth) || (digits(p.mobileNumber).length >= 7 && digits(x.mobileNumber) === digits(p.mobileNumber))));
+  },
+  // Patients who may be the person on a quick visit: the same mobile number, or the same full name.
+  async findMatchesForPerson(p: { name: string; mobileNumber?: string }): Promise<PatientMatch[]> {
+    const esc = (v: string) => v.trim().replace(/[%_,()*]/g, ' ');
+    const cols = 'id, first_name, last_name, date_of_birth, mobile_number, gender';
+    const digits = (p.mobileNumber ?? '').replace(/\D/g, '').slice(-10);
+    const found = new Map<number, PatientMatch>();
+    if (digits.length >= 7) {
+      const rows = check(await db().from('patients').select(cols).ilike('mobile_number', `%${digits}`).limit(10));
+      for (const r of rows as Row[]) { const x = fromRow<Patient>(r); found.set(x.id, { ...x, reason: 'mobile' }); }
+    }
+    const [first, ...rest] = p.name.trim().split(/\s+/);
+    if (first && rest.length > 0) {
+      const rows = check(await db().from('patients').select(cols).ilike('first_name', esc(first)).ilike('last_name', esc(rest.join(' '))).limit(10));
+      for (const r of rows as Row[]) { const x = fromRow<Patient>(r); if (!found.has(x.id)) found.set(x.id, { ...x, reason: 'name' }); }
+    }
+    return [...found.values()];
   },
   // Patients discharged before that, optionally only those whose name matches.
   async listOlderDischarged(nameSearch?: string): Promise<Patient[]> {

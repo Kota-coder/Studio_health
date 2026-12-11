@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from '@/components/app-link';
 import { useSearchParams } from 'next/navigation';
-import { Download, Edit3, HeartPulse, PlusCircle, Printer, UserPlus } from 'lucide-react';
+import { BarChart3, Download, Edit3, HeartPulse, Link2, PlusCircle, Printer, UserPlus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
+import { LinkPatientDialog } from '@/components/quick-visit-link';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
@@ -35,6 +36,7 @@ function QuickVisitsList() {
   const [onlyFlagged, setOnlyFlagged] = useState(false);
   const [onlyFollowUp, setOnlyFollowUp] = useState(false);
   const queue = useOfflineQueue();
+  const [linking, setLinking] = useState<QuickVisit | null>(null);
 
   useEffect(() => {
     Promise.all([visitsRepo.list(), campsRepo.list()])
@@ -86,12 +88,14 @@ function QuickVisitsList() {
     <PageBody>
       <PageHeader icon={HeartPulse} title={t('Quick Visits')} description={t('Fast check-ups in the hospital and at camps, with follow-up leads.')}
         actions={<>
+          <Button variant="outline" asChild><Link href="/quick-visits/insights"><BarChart3 className="mr-2 h-4 w-4" /> {t('Insights')}</Link></Button>
           <Button variant="outline" onClick={exportCsv} disabled={rows.length === 0}><Download className="mr-2 h-4 w-4" /> {t('Export CSV')}</Button>
           <Button asChild><Link href={campFilter !== ALL ? `/quick-visits/form?campId=${campFilter}` : '/quick-visits/form'}><PlusCircle className="mr-2 h-4 w-4" /> {t('New Quick Visit')}</Link></Button>
         </>} />
 
       <OfflineQueueBar queue={queue} />
       {queue.dialog}
+      <LinkPatientDialog visit={linking} onClose={() => setLinking(null)} onChanged={saved => setVisits(prev => prev && prev.map(v => (v.id === saved.id ? { ...v, ...saved } : v)))} />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {([['Seen', stats.seen], ['Flagged', stats.flagged], ['Need follow-up', stats.followUp], ['Can be contacted', stats.contactable], ['Admitted', stats.admitted]] as const).map(([label, value]) => (
@@ -170,7 +174,8 @@ function QuickVisitsList() {
                               ) : (
                                 <Button variant="outline" size="sm" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>
                               )}
-                              <Button variant="outline" size="sm" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
+                              <Button variant="outline" size="sm" onClick={() => setLinking(v)} aria-label={t('Link {name} to a patient', { name: v.name })}><Link2 className="h-4 w-4" /></Button>
+                          <Button variant="outline" size="sm" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
                               <Button variant="outline" size="sm" asChild aria-label={t('Edit {name}', { name: v.name })}><Link href={`/quick-visits/form?id=${v.id}`}><Edit3 className="h-4 w-4" /></Link></Button>
                             </div>
                           </TableCell>
@@ -210,6 +215,7 @@ function QuickVisitsList() {
                         </div>
                         <div className="flex gap-2">
                           {!v.convertedPatientId && <Button variant="outline" size="icon" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>}
+                          <Button variant="outline" size="icon" onClick={() => setLinking(v)} aria-label={t('Link {name} to a patient', { name: v.name })}><Link2 className="h-4 w-4" /></Button>
                           <Button variant="outline" size="icon" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
                           <Button variant="outline" size="icon" asChild aria-label={t('Edit {name}', { name: v.name })}><Link href={`/quick-visits/form?id=${v.id}`}><Edit3 className="h-4 w-4" /></Link></Button>
                         </div>

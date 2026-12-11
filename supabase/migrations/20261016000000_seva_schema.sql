@@ -2586,6 +2586,11 @@ create table if not exists public.quick_visits (
   constraint quick_visits_lead_check check (lead_status in ('New', 'Called', 'Booked', 'Not interested')),
   constraint quick_visits_fee_check check (fee >= 0)
 );
+-- A visit can be linked to a patient record so everything about the person is in one place.
+-- patient_already_registered: they were already a patient when they came (a returning person),
+-- as opposed to being admitted because of the visit (what the insights count as a conversion).
+alter table public.quick_visits add column if not exists patient_already_registered boolean not null default false;
+create index if not exists quick_visits_patient_idx on public.quick_visits (converted_patient_id) where converted_patient_id is not null;
 create index if not exists quick_visits_date_idx on public.quick_visits (visit_date desc);
 create index if not exists quick_visits_camp_idx on public.quick_visits (camp_id);
 -- The same person is not entered twice on the same day for the same camp (or for the hospital).

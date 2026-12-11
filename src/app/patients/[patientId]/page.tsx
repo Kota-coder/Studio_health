@@ -22,6 +22,7 @@ import { ConditionBadge } from '@/components/patient/condition-badge';
 import { PatientBillsCard } from '@/components/patient/patient-bills-card';
 import { PatientDataRequests } from '@/components/patient/patient-data-requests';
 import { PatientDetailsCard } from '@/components/patient/patient-details-card';
+import { PatientQuickVisitsCard } from '@/components/quick-visit-link';
 import { TestsSection } from '@/components/patient/tests-section';
 import { PATIENT_DATA_REQUESTS_ENABLED } from '@/config/features';
 import { useStaff } from '@/context/AuthContext';
@@ -220,6 +221,7 @@ export default function PatientDetailPage() {
             <div className="min-w-0 space-y-6 lg:col-span-2">
               <PatientOverview patient={patient} staff={staff} requests={requests} orders={orders} bills={bills} showBilling={billingOn} onOpen={openTab} />
               <PatientDetailsCard patient={patient} referredBy={referredBy} />
+              {isOn('quickVisits') && <PatientQuickVisitsCard patient={patient} />}
             </div>
             <div className="min-w-0 space-y-6">
               <MedicalHistoryCard patient={patient} onSaved={reloadPatient} />

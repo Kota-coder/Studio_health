@@ -14,6 +14,8 @@ export const PAGE_ROLES = {
   // Quick check-ups (vitals, ECG, a few tests) in the hospital or at a camp, and the camps themselves.
   quickVisits: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Lab Technician"],
   camps: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
+  // People seen per day and how each camp location is doing.
+  visitInsights: ["Super Admin", "Admin", "Doctor", "Accounts"],
   // The pharmacy's queue of medicines ordered on patient pages (home_summary() likewise).
   pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible

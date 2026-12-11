@@ -54,7 +54,8 @@ export interface QuickVisit {
   attachments: string[]; // ECG strips and reports
   fee: number; // 0 for most camp visits
   feePaid: boolean;
-  convertedPatientId?: number | null;
+  convertedPatientId?: number | null; // the patient record this visit is linked to
+  patientAlreadyRegistered?: boolean; // they were already a patient when they came
   createdByStaffName?: string;
   createdAt?: string;
 }
