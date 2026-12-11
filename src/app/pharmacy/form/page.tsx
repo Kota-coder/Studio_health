@@ -38,6 +38,9 @@ export default function PharmacyItemFormPage() {
   const [unitOfMeasure, setUnitOfMeasure] = useState('');
   const [additionalNotes, setAdditionalNotes] = useState('');
   const [reorderLevel, setReorderLevel] = useState('');
+  const [maxLevel, setMaxLevel] = useState('');
+  const [manufacturer, setManufacturer] = useState('');
+  const [hsnCode, setHsnCode] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -71,6 +74,9 @@ export default function PharmacyItemFormPage() {
           setUnitOfMeasure(med.unitOfMeasure);
           setAdditionalNotes(med.additionalNotes || '');
           setReorderLevel(med.reorderLevel != null ? String(med.reorderLevel) : '');
+          setMaxLevel(med.maxLevel != null ? String(med.maxLevel) : '');
+          setManufacturer(med.manufacturer ?? '');
+          setHsnCode(med.hsnCode ?? '');
         }).catch(() => toast({ title: 'Could not load the pharmacy item', variant: 'destructive' }))
       : Promise.resolve();
     Promise.all([loadTemplates, loadItem]).finally(() => setIsLoading(false));
@@ -92,6 +98,10 @@ export default function PharmacyItemFormPage() {
     const reorderValue = reorderLevel.trim() === '' ? null : Number(reorderLevel);
     if (reorderValue !== null && (!Number.isFinite(reorderValue) || reorderValue < 0)) return invalid('Check the refill level', 'Enter 0 or more, or leave it empty.');
 
+    const maxValue = maxLevel.trim() === '' ? null : Number(maxLevel);
+    if (maxValue !== null && (!Number.isFinite(maxValue) || maxValue < 0)) return invalid('Check the keep-up-to level', 'Enter 0 or more, or leave it empty.');
+    if (maxValue !== null && reorderValue !== null && maxValue < reorderValue) return invalid('Check the levels', 'The keep-up-to level must not be below the refill level.');
+
     const data: Omit<Medication, 'id'> = {
       name: name.trim(),
       // What the lists show: the typed purpose, else the names of the linked templates.
@@ -105,6 +115,9 @@ export default function PharmacyItemFormPage() {
       unitOfMeasure: unitOfMeasure.trim(),
       additionalNotes: additionalNotes.trim(),
       reorderLevel: reorderValue,
+      maxLevel: maxValue,
+      manufacturer: manufacturer.trim(),
+      hsnCode: hsnCode.trim(),
     };
     setIsSaving(true);
     try {
@@ -154,6 +167,16 @@ export default function PharmacyItemFormPage() {
               {linkedIds.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{t('{n} linked', { n: linkedIds.length })}</p>}
             </fieldset>
           )}
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="manufacturer">{t('Manufacturer')}</Label>
+              <Input id="manufacturer" value={manufacturer} onChange={e => setManufacturer(e.target.value)} placeholder="e.g., Cipla Ltd" />
+            </div>
+            <div>
+              <Label htmlFor="hsnCode">{t('HSN code')}</Label>
+              <Input id="hsnCode" inputMode="numeric" value={hsnCode} onChange={e => setHsnCode(e.target.value)} placeholder="e.g., 30049099" />
+            </div>
+          </div>
           <div>
             <Label htmlFor="drugSchedule">{t('Drug category (schedule)')}</Label>
             <Select onValueChange={value => setDrugSchedule(value === 'none' ? '' : value as DrugSchedule)} value={drugSchedule || 'none'}>
@@ -179,6 +202,11 @@ export default function PharmacyItemFormPage() {
             <Label htmlFor="reorderLevel">Refill when stock falls to (optional)</Label>
             <Input id="reorderLevel" type="number" inputMode="decimal" min="0" step="any" value={reorderLevel} onChange={e => setReorderLevel(e.target.value)} placeholder="e.g., 10" />
             <p className="mt-1 text-xs text-muted-foreground">In the unit above (the unit the price is for). The Inventory page lists the item under &quot;Needs refill&quot; at or below this.</p>
+          </div>
+          <div>
+            <Label htmlFor="maxLevel">{t('Keep up to (optional)')}</Label>
+            <Input id="maxLevel" type="number" inputMode="decimal" min="0" step="any" value={maxLevel} onChange={e => setMaxLevel(e.target.value)} placeholder="e.g., 200" />
+            <p className="mt-1 text-xs text-muted-foreground">{t('The most to hold in stock. Shown on the Pharmacy list and Inventory so you know how much to order.')}</p>
           </div>
           <div>
             <Label htmlFor="additionalNotes">Additional notes (optional)</Label>

@@ -17,4 +17,7 @@ export interface Medication {
   unitOfMeasure: string; // e.g., "tablet", "ml", "bottle", "strip". This is the old 'units' field, renamed.
   additionalNotes?: string;
   reorderLevel?: number | null; // warn on the Inventory page when stock falls to this
+  maxLevel?: number | null; // the most to keep in stock
+  manufacturer?: string;
+  hsnCode?: string;
 }

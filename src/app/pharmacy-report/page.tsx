@@ -65,13 +65,23 @@ export default function PharmacyReportPage() {
   }), [batches, f]);
 
   const dispensedQty = (rows ?? []).reduce((s, r) => s + r.quantity, 0);
-  const dispensedValue = (rows ?? []).reduce((s, r) => s + r.quantity * (r.sellingPrice ?? 0), 0);
+  // Money: sales and cost count what a patient kept (quantity less what came back). Cost and margin
+  // use the batch's cost, so rows given from no recorded batch are left out of them.
+  const net = (r: DispensedRow) => r.quantity - (r.returnedQuantity ?? 0);
+  const saleOf = (r: DispensedRow) => net(r) * (r.sellingPrice ?? 0);
+  const costOf = (r: DispensedRow) => (r.unitCost != null ? net(r) * r.unitCost : null);
+  const dispensedValue = (rows ?? []).reduce((s, r) => s + saleOf(r), 0);
+  const costed = (rows ?? []).filter(r => r.unitCost != null);
+  const totalCost = costed.reduce((s, r) => s + (costOf(r) ?? 0), 0);
+  const totalMargin = costed.reduce((s, r) => s + saleOf(r) - (costOf(r) ?? 0), 0);
+  const returnedQty = (rows ?? []).reduce((s, r) => s + (r.returnedQuantity ?? 0), 0);
 
   const exportCsv = () => {
     if (tab === 'dispensed') {
       downloadCsv([
-        ['Date', 'Bill', 'Patient ID', 'Patient', 'Payment', 'Dispensed by', 'Medicine', 'Schedule', 'Qty', 'Selling price', 'List price', 'Batch', 'Expiry', 'Manufacturer', 'HSN', 'Pack', 'MRP', 'GST %', 'Purchase rate', 'Supplier', 'Invoice no.', 'Invoice date'],
-        ...(rows ?? []).map(r => [r.dispensedOn, r.billingCode ?? r.billId, r.patientId, r.patientName, r.paymentStatus, r.dispensedBy ?? '', r.medicine, r.drugSchedule, r.quantity, r.sellingPrice ?? '', r.listPrice ?? '',
+        ['Date', 'Bill', 'Patient ID', 'Patient', 'Payment', 'Dispensed by', 'Medicine', 'Schedule', 'Qty', 'Returned', 'Selling price', 'List price', 'Unit cost', 'Cost', 'Margin', 'Batch', 'Expiry', 'Manufacturer', 'HSN', 'Pack', 'MRP', 'GST %', 'Purchase rate', 'Supplier', 'Invoice no.', 'Invoice date'],
+        ...(rows ?? []).map(r => [r.dispensedOn, r.billingCode ?? r.billId, r.patientId, r.patientName, r.paymentStatus, r.dispensedBy ?? '', r.medicine, r.drugSchedule, r.quantity, r.returnedQuantity ?? 0, r.sellingPrice ?? '', r.listPrice ?? '',
+          r.unitCost ?? '', costOf(r) ?? '', costOf(r) != null ? saleOf(r) - (costOf(r) ?? 0) : '',
           r.batchNo ?? '', r.expiryDate ?? '', r.manufacturer ?? '', r.hsnCode ?? '', r.pack ?? '', r.mrp ?? '', r.gstPercent ?? '', r.purchaseRate ?? '', r.supplier ?? '', r.invoiceNumber ?? '', r.invoiceDate ?? '']),
       ], csvFilename('pharmacy-dispensed', dateFilterRange(date)));
     } else {
@@ -105,13 +115,16 @@ export default function PharmacyReportPage() {
       </CardContent></Card>
       {loading ? <PageLoading /> : tab === 'dispensed' ? (
         <Card><CardContent className="overflow-x-auto pt-6">
-          <p className="mb-3 text-sm text-muted-foreground">{rows!.length} {t('rows')} · {t('Quantity')} {dispensedQty} · {t('Value')} {formatINR(dispensedValue)}</p>
+          <p className="mb-3 text-sm text-muted-foreground">{rows!.length} {t('rows')} · {t('Quantity')} {dispensedQty}{returnedQty > 0 ? ` (${returnedQty} ${t('returned')})` : ''} · {t('Sales')} {formatINR(dispensedValue)}
+            {costed.length > 0 && <> · {t('Cost')} {formatINR(totalCost)} · {t('Margin')} {formatINR(totalMargin)}</>}
+            {costed.length < rows!.length && costed.length > 0 && <span className="block text-xs">{t('Cost and margin cover the rows given from a recorded batch.')}</span>}</p>
           {rows!.length === 0 ? <p className="text-sm text-muted-foreground">{t('Nothing matches these filters.')}</p> : (
-            <Table><TableHeader><TableRow>{['Date', 'Bill', 'Patient', 'Medicine', 'Qty', 'Price', 'Batch', 'Expiry', 'Manufacturer', 'HSN', 'MRP', 'GST %', 'Supplier', 'Invoice'].map(h => <TableHead key={h}>{t(h)}</TableHead>)}</TableRow></TableHeader>
+            <Table><TableHeader><TableRow>{['Date', 'Bill', 'Patient', 'Medicine', 'Qty', 'Returned', 'Price', 'Cost', 'Margin', 'Batch', 'Expiry', 'Manufacturer', 'HSN', 'MRP', 'GST %', 'Supplier', 'Invoice'].map(h => <TableHead key={h}>{t(h)}</TableHead>)}</TableRow></TableHeader>
               <TableBody>{rows!.map((r, i) => (
                 <TableRow key={`${r.billId}-${r.medicationId}-${r.batchId ?? 'x'}-${i}`}>
                   <TableCell>{formatDate(r.dispensedOn)}</TableCell><TableCell>{r.billingCode ?? r.billId}</TableCell><TableCell>{r.patientName}</TableCell>
-                  <TableCell>{r.medicine}{r.drugSchedule && r.drugSchedule !== 'OTC' ? ` (${r.drugSchedule})` : ''}</TableCell><TableCell>{r.quantity}</TableCell><TableCell>{r.sellingPrice != null ? formatINR(r.sellingPrice) : ''}</TableCell>
+                  <TableCell>{r.medicine}{r.drugSchedule && r.drugSchedule !== 'OTC' ? ` (${r.drugSchedule})` : ''}</TableCell><TableCell>{r.quantity}</TableCell><TableCell>{r.returnedQuantity || ''}</TableCell><TableCell>{r.sellingPrice != null ? formatINR(r.sellingPrice) : ''}</TableCell>
+                  <TableCell>{costOf(r) != null ? formatINR(costOf(r)!) : '—'}</TableCell><TableCell className={costOf(r) != null && saleOf(r) - costOf(r)! < 0 ? 'text-destructive' : ''}>{costOf(r) != null ? formatINR(saleOf(r) - costOf(r)!) : '—'}</TableCell>
                   <TableCell>{r.batchNo ?? '—'}</TableCell><TableCell>{r.expiryDate ? formatExpiry(r.expiryDate) : ''}</TableCell><TableCell>{r.manufacturer ?? ''}</TableCell><TableCell>{r.hsnCode ?? ''}</TableCell>
                   <TableCell>{r.mrp ?? ''}</TableCell><TableCell>{r.gstPercent ?? ''}</TableCell><TableCell>{r.supplier ?? ''}</TableCell><TableCell>{r.invoiceNumber ?? ''}</TableCell>
                 </TableRow>))}</TableBody></Table>)}

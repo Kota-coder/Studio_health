@@ -22,7 +22,7 @@ import { DMY, formatDate, formatINR } from '@/lib/format';
 import type { Payment, PurchasedMaterialItem, PurchasedMedicationItem } from '@/types/payment';
 import type { StaffMember } from '@/types/staff';
 
-const PAYMENT_TYPES = ['Salary', 'Material', 'Pharmacy', 'Doctor Fee', 'Referral/CC', 'Other'];
+const PAYMENT_TYPES = ['Salary', 'Material', 'Pharmacy', 'Vendor Bills', 'Refund', 'Doctor Fee', 'Referral/CC', 'Other'];
 
 const newestFirst = (a: Payment, b: Payment) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
 

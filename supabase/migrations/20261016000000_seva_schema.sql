@@ -125,6 +125,7 @@ begin
       when 'inventory' then array['Admin', 'Doctor', 'Nurse', 'Accounts', 'Pharmacist']
       when 'vendorBills' then array['Admin', 'Accounts', 'Pharmacist']
       when 'pharmacyReport' then array['Admin', 'Accounts', 'Pharmacist']
+      when 'returns' then array['Admin', 'Accounts', 'Pharmacist']
       else array[]::text[]
     end;
   end if;
@@ -708,6 +709,10 @@ alter table public.medical_test_catalog add column if not exists selling_price n
 -- lists: what was typed, or the linked template names when nothing was typed. Ids, not names, so a renamed
 -- template stays linked; a deleted template simply stops matching.
 alter table public.medications add column if not exists treatment_template_ids text[] not null default '{}';
+-- Who makes it, its HSN code, and the most to keep in stock (reorder_level is the least).
+alter table public.medications add column if not exists manufacturer text default '';
+alter table public.medications add column if not exists hsn_code     text default '';
+alter table public.medications add column if not exists max_level    numeric(12, 2);
 -- Drug schedule: OTC, H, H1, H2 or X (empty: not recorded).
 alter table public.medications add column if not exists drug_schedule text;
 alter table public.medications drop constraint if exists medications_drug_schedule_check;
@@ -879,10 +884,10 @@ alter table public.stock_movements add constraint stock_movements_item_check
   check ((medication_id is null) <> (material_id is null));
 alter table public.stock_movements drop constraint if exists stock_movements_reason_check;
 alter table public.stock_movements add constraint stock_movements_reason_check
-  check (reason in ('purchase', 'received', 'opening', 'dispensed', 'used', 'expired', 'adjustment'));
+  check (reason in ('purchase', 'received', 'opening', 'dispensed', 'used', 'expired', 'adjustment', 'patient_return', 'vendor_return'));
 alter table public.stock_movements drop constraint if exists stock_movements_source_check;
 alter table public.stock_movements add constraint stock_movements_source_check
-  check (source_type is null or (source_type in ('bill', 'payment', 'invoice') and source_id is not null));
+  check (source_type is null or (source_type in ('bill', 'payment', 'invoice', 'return') and source_id is not null));
 alter table public.purchase_invoices drop constraint if exists purchase_invoices_bill_type_check;
 alter table public.purchase_invoices add constraint purchase_invoices_bill_type_check check (bill_type in ('Cash', 'Credit'));
 alter table public.purchase_invoices drop constraint if exists purchase_invoices_payment_status_check;
@@ -895,6 +900,8 @@ alter table public.stock_movements drop constraint if exists stock_movements_qua
 alter table public.stock_movements add constraint stock_movements_quantity_check check (quantity <> 0);
 alter table public.medications drop constraint if exists medications_reorder_level_check;
 alter table public.medications add constraint medications_reorder_level_check check (reorder_level is null or reorder_level >= 0);
+alter table public.medications drop constraint if exists medications_max_level_check;
+alter table public.medications add constraint medications_max_level_check check (max_level is null or max_level >= 0);
 alter table public.materials drop constraint if exists materials_reorder_level_check;
 alter table public.materials add constraint materials_reorder_level_check check (reorder_level is null or reorder_level >= 0);
 
@@ -1372,6 +1379,8 @@ join public.medications m on m.id = sb.medication_id;
 -- One row per medicine given on a pharmacy bill, per batch it came from, read from the stock
 -- rows the bill made (so it always agrees with stock). Quantities from before batches were
 -- recorded show without a batch. Prices come from the bill's line for that medicine.
+-- (dropped first: a later block adds columns to it, and a view cannot lose columns when this runs again)
+drop view if exists public.pharmacy_dispensed_report;
 create or replace view public.pharmacy_dispensed_report with (security_invoker = true) as
 select b.id as bill_id, b.billing_code, b.billed_on as dispensed_on, b.patient_id, b.patient_name, b.payment_status,
        b.processed_by_staff_name as dispensed_by,
@@ -2058,10 +2067,10 @@ returns jsonb
 language sql stable security invoker set search_path = public as $$
   with items as (
     select 'pharmacy' as kind, id, name, coalesce(unit_of_measure, '') as unit, coalesce(treatment, '') as category,
-           coalesce(cost_price, list_price) as list_price, reorder_level
+           coalesce(cost_price, list_price) as list_price, reorder_level, max_level
     from public.medications
     union all
-    select 'material', id, name, coalesce(unit_of_measure, ''), coalesce(category, ''), list_price, reorder_level
+    select 'material', id, name, coalesce(unit_of_measure, ''), coalesce(category, ''), list_price, reorder_level, null::numeric
     from public.materials
   ), totals as (
     select coalesce(medication_id, material_id) as item_id,
@@ -2083,7 +2092,7 @@ language sql stable security invoker set search_path = public as $$
   )
   select coalesce(jsonb_agg(jsonb_build_object(
            'kind', i.kind, 'id', i.id, 'name', i.name, 'unit', i.unit, 'category', i.category,
-           'reorderLevel', i.reorder_level,
+           'reorderLevel', i.reorder_level, 'maxLevel', i.max_level,
            'onHand', coalesce(t.on_hand, 0),
            'unitCost', round(coalesce(t.avg_cost, i.list_price, 0), 2),
            'costFromList', t.avg_cost is null,
@@ -3043,6 +3052,265 @@ create trigger bills_sync_quick_visit after update of payment_status, payment_me
 -- Visits recorded before this existed get their bill (it does nothing for a visit that has one already).
 update public.quick_visits qv set fee = qv.fee
  where qv.fee > 0 and not exists (select 1 from public.bills b where b.quick_visit_id = qv.id);
+
+-- -----------------------------------------------------------------------------
+-- Vendor payments and stock returns
+-- -----------------------------------------------------------------------------
+-- A vendor bill is paid from Payments (payment type "Vendor Bills"): the payment lists the
+-- invoices it settles, and each of them shows Paid, with the date, until that payment goes.
+alter table public.payments add column if not exists purchase_invoice_ids text[] not null default '{}';
+-- Vendor credit (stock returned to a vendor) deducted by a payment.
+alter table public.payments add column if not exists applied_return_ids text[] not null default '{}';
+
+create or replace function public.sync_invoice_payment() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  ids text[] := '{}';
+begin
+  if tg_op in ('UPDATE', 'DELETE') then ids := ids || old.purchase_invoice_ids; end if;
+  if tg_op in ('INSERT', 'UPDATE') then ids := ids || new.purchase_invoice_ids; end if;
+  if cardinality(ids) = 0 then return null; end if;
+  update public.purchase_invoices i set
+    payment_status = case when p.paid_on is null then 'Unpaid' else 'Paid' end,
+    paid_on = p.paid_on
+  from (select x.id, (select min(pay.paid_on) from public.payments pay where x.id = any (pay.purchase_invoice_ids)) as paid_on
+        from (select distinct unnest(ids) as id) x) p
+  where i.id = p.id
+    and (i.payment_status, i.paid_on) is distinct from (case when p.paid_on is null then 'Unpaid' else 'Paid' end, p.paid_on);
+  return null;
+end
+$$;
+drop trigger if exists payments_sync_invoices on public.payments;
+create trigger payments_sync_invoices after insert or update of purchase_invoice_ids, payment_date or delete on public.payments
+  for each row execute function public.sync_invoice_payment();
+
+-- Returns: stock given back by a patient (against a pharmacy bill) or sent back to a vendor
+-- (from a batch). Each line moves stock in or out of its batch, so every return is traceable to
+-- the batch it concerns. A patient return can refund money (recorded as a payment); a vendor
+-- return is a credit to deduct when the vendor is paid. Returns are never edited; Super Admin
+-- and Admin may delete one, which takes its stock movement back.
+create sequence if not exists public.pharmacy_returns_seq;
+create table if not exists public.pharmacy_returns (
+  id                      text primary key default 'RET-' || lpad(nextval('public.pharmacy_returns_seq')::text, 4, '0'),
+  kind                    text not null check (kind in ('Patient', 'Vendor')),
+  return_date             date not null default ((now() at time zone 'Asia/Kolkata')::date),
+  bill_id                 text references public.bills (id) on delete set null,
+  patient_id              bigint,
+  patient_name            text,
+  vendor_id               text references public.vendors (id) on delete set null,
+  vendor_name             text,
+  reason                  text not null default '',
+  amount                  numeric(12, 2) not null default 0 check (amount >= 0), -- refunded to the patient / credit from the vendor
+  refund_method           text default '',
+  refund_payment_id       text references public.payments (id) on delete set null,
+  credit_payment_id       text references public.payments (id) on delete set null,
+  notes                   text,
+  recorded_by_staff_id    bigint references public.staff (id) on delete set null,
+  recorded_by_staff_name  text,
+  created_at              timestamptz not null default now()
+);
+create table if not exists public.pharmacy_return_lines (
+  id             bigint generated always as identity primary key,
+  return_id      text not null references public.pharmacy_returns (id) on delete cascade,
+  medication_id  text not null references public.medications (id) on delete restrict,
+  batch_id       bigint references public.stock_batches (id) on delete restrict,
+  quantity       numeric(12, 2) not null check (quantity > 0),
+  restock        boolean not null default true,        -- patient returns: false = thrown away, not put back in stock
+  unit_amount    numeric(12, 2) not null default 0 check (unit_amount >= 0)
+);
+create index if not exists pharmacy_return_lines_return_idx on public.pharmacy_return_lines (return_id);
+create index if not exists pharmacy_return_lines_batch_idx on public.pharmacy_return_lines (batch_id) where batch_id is not null;
+create index if not exists pharmacy_returns_date_idx on public.pharmacy_returns (return_date desc);
+create index if not exists pharmacy_returns_bill_idx on public.pharmacy_returns (bill_id) where bill_id is not null;
+
+-- Who recorded it, the names as they were, and the refund payment (the pharmacist records the
+-- return; the payment is made here so it shows in Payments with its method).
+create or replace function public.stamp_pharmacy_return() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  pay_id text;
+begin
+  if auth.role() is distinct from 'service_role' then
+    new.recorded_by_staff_id := public.current_staff_id();
+    new.recorded_by_staff_name := (select name from public.staff where id = new.recorded_by_staff_id);
+  end if;
+  if new.kind = 'Patient' then
+    if new.bill_id is null then raise exception 'Choose the pharmacy bill the medicine was given on.'; end if;
+    select b.patient_id, b.patient_name into new.patient_id, new.patient_name
+    from public.bills b where b.id = new.bill_id and b.bill_type = 'Pharmacy';
+    if new.patient_name is null then raise exception 'That is not a pharmacy bill.'; end if;
+    new.vendor_id := null; new.vendor_name := null;
+    if new.amount > 0 and coalesce(new.refund_method, '') <> '' then
+      insert into public.payments (payment_date, payment_type, payee_name, payee_type, associated_patient_ids, description,
+                                   amount, payment_method, recorded_by_staff_id, recorded_by_staff_name)
+      values (to_char(new.return_date, 'DD/MM/YYYY'), 'Refund', new.patient_name, 'Other',
+              case when new.patient_id is null then '{}' else array[new.patient_id] end,
+              'Refund for medicine returned on bill ' || new.bill_id, new.amount, new.refund_method,
+              new.recorded_by_staff_id, new.recorded_by_staff_name)
+      returning id into pay_id;
+      new.refund_payment_id := pay_id;
+    end if;
+  else
+    if new.vendor_id is null then raise exception 'Choose the vendor the stock goes back to.'; end if;
+    new.vendor_name := (select name from public.vendors where id = new.vendor_id);
+    new.bill_id := null; new.patient_id := null; new.patient_name := null;
+    new.refund_method := ''; new.refund_payment_id := null;
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists pharmacy_returns_stamp on public.pharmacy_returns;
+create trigger pharmacy_returns_stamp before insert on public.pharmacy_returns
+  for each row execute function public.stamp_pharmacy_return();
+
+-- Each line puts stock back into its batch (patient) or takes it out of it (vendor), after checking
+-- it is a real quantity: no more than was given on the bill, and no more than the batch holds.
+create or replace function public.apply_return_line() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  r public.pharmacy_returns;
+  given numeric;
+  back numeric;
+  have numeric;
+begin
+  select * into r from public.pharmacy_returns where id = new.return_id;
+  if new.batch_id is not null and not exists (
+       select 1 from public.stock_batches sb where sb.id = new.batch_id and sb.medication_id = new.medication_id for update) then
+    raise exception 'That batch is not a batch of this medicine.';
+  end if;
+  if r.kind = 'Patient' then
+    select coalesce(-sum(sm.quantity), 0) into given from public.stock_movements sm
+    where sm.source_type = 'bill' and sm.source_id = r.bill_id and sm.reason = 'dispensed'
+      and sm.medication_id = new.medication_id and sm.batch_id is not distinct from new.batch_id;
+    select coalesce(sum(l.quantity), 0) into back from public.pharmacy_return_lines l join public.pharmacy_returns x on x.id = l.return_id
+    where x.kind = 'Patient' and x.bill_id = r.bill_id and l.medication_id = new.medication_id
+      and l.batch_id is not distinct from new.batch_id and l.id <> new.id;
+    if new.quantity > given - back then
+      raise exception 'Only % of this medicine can still be returned on that bill.', greatest(given - back, 0);
+    end if;
+    if new.restock then
+      insert into public.stock_movements (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note,
+                                          recorded_by_staff_id, recorded_by_staff_name)
+      values (new.medication_id, new.batch_id, new.quantity, 'patient_return', 'return', r.id, r.return_date,
+              'Returned by ' || coalesce(r.patient_name, 'patient') || ' · bill ' || r.bill_id, r.recorded_by_staff_id, r.recorded_by_staff_name);
+    end if;
+  else
+    have := coalesce((select sum(x.quantity) from public.stock_movements x
+                      where x.medication_id = new.medication_id and x.batch_id is not distinct from new.batch_id), 0);
+    if new.quantity > have then
+      raise exception 'Only % is left to send back.', greatest(have, 0);
+    end if;
+    insert into public.stock_movements (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note,
+                                        recorded_by_staff_id, recorded_by_staff_name)
+    values (new.medication_id, new.batch_id, -new.quantity, 'vendor_return', 'return', r.id, r.return_date,
+            'Returned to ' || coalesce(r.vendor_name, 'vendor') || coalesce(' · ' || nullif(r.reason, ''), ''), r.recorded_by_staff_id, r.recorded_by_staff_name);
+  end if;
+  return null;
+end
+$$;
+drop trigger if exists pharmacy_return_lines_apply on public.pharmacy_return_lines;
+create trigger pharmacy_return_lines_apply after insert on public.pharmacy_return_lines
+  for each row execute function public.apply_return_line();
+
+create or replace function public.drop_return_stock() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.stock_movements where source_type = 'return' and source_id = old.id;
+  return old;
+end
+$$;
+drop trigger if exists pharmacy_returns_drop_stock on public.pharmacy_returns;
+create trigger pharmacy_returns_drop_stock before delete on public.pharmacy_returns
+  for each row execute function public.drop_return_stock();
+
+-- A payment that deducts vendor credit marks those returns as applied (and frees them when it goes or changes).
+create or replace function public.sync_return_credit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'UPDATE' then
+    update public.pharmacy_returns set credit_payment_id = null
+    where credit_payment_id = new.id and not (id = any (new.applied_return_ids));
+  end if;
+  if cardinality(new.applied_return_ids) > 0 then
+    update public.pharmacy_returns set credit_payment_id = new.id
+    where kind = 'Vendor' and id = any (new.applied_return_ids) and credit_payment_id is null;
+  end if;
+  return null;
+end
+$$;
+drop trigger if exists payments_sync_credit on public.payments;
+create trigger payments_sync_credit after insert or update of applied_return_ids on public.payments
+  for each row execute function public.sync_return_credit();
+
+alter table public.pharmacy_returns enable row level security;
+alter table public.pharmacy_return_lines enable row level security;
+drop policy if exists pharmacy_returns_select on public.pharmacy_returns;
+drop policy if exists pharmacy_returns_insert on public.pharmacy_returns;
+drop policy if exists pharmacy_returns_delete on public.pharmacy_returns;
+create policy pharmacy_returns_select on public.pharmacy_returns for select to authenticated
+  using ((select public.page_allowed('returns')));
+create policy pharmacy_returns_insert on public.pharmacy_returns for insert to authenticated
+  with check ((select public.page_allowed('returns')));
+create policy pharmacy_returns_delete on public.pharmacy_returns for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+drop policy if exists pharmacy_return_lines_select on public.pharmacy_return_lines;
+drop policy if exists pharmacy_return_lines_insert on public.pharmacy_return_lines;
+create policy pharmacy_return_lines_select on public.pharmacy_return_lines for select to authenticated
+  using ((select public.page_allowed('returns')));
+create policy pharmacy_return_lines_insert on public.pharmacy_return_lines for insert to authenticated
+  with check ((select public.page_allowed('returns')));
+grant select, insert, delete on public.pharmacy_returns, public.pharmacy_return_lines to authenticated;
+
+-- Records a return and its lines together, so a refused line leaves nothing behind. It runs as the
+-- caller, so the access rules above apply.
+create or replace function public.record_pharmacy_return(header jsonb, lines jsonb) returns text
+language plpgsql security invoker set search_path = public as $$
+declare
+  rid text;
+  l jsonb;
+begin
+  if jsonb_typeof(lines) <> 'array' or jsonb_array_length(lines) = 0 then
+    raise exception 'Add at least one medicine to return.';
+  end if;
+  insert into public.pharmacy_returns (kind, return_date, bill_id, vendor_id, reason, amount, refund_method, notes)
+  values (header->>'kind', coalesce(nullif(header->>'returnDate', '')::date, (now() at time zone 'Asia/Kolkata')::date),
+          nullif(header->>'billId', ''), nullif(header->>'vendorId', ''), coalesce(header->>'reason', ''),
+          coalesce(nullif(header->>'amount', '')::numeric, 0), coalesce(header->>'refundMethod', ''), nullif(header->>'notes', ''))
+  returning id into rid;
+  for l in select value from jsonb_array_elements(lines) loop
+    insert into public.pharmacy_return_lines (return_id, medication_id, batch_id, quantity, restock, unit_amount)
+    values (rid, l->>'medicationId', nullif(l->>'batchId', '')::bigint, (l->>'quantity')::numeric,
+            coalesce((l->>'restock')::boolean, true), coalesce(nullif(l->>'unitAmount', '')::numeric, 0));
+  end loop;
+  return rid;
+end
+$$;
+
+-- The dispensed report with what each batch cost and what came back.
+create or replace view public.pharmacy_dispensed_report with (security_invoker = true) as
+select b.id as bill_id, b.billing_code, b.billed_on as dispensed_on, b.patient_id, b.patient_name, b.payment_status,
+       b.processed_by_staff_name as dispensed_by,
+       sm.medication_id, coalesce(it.item->>'description', med.name) as medicine, coalesce(it.item->>'drugSchedule', '') as drug_schedule,
+       -sm.quantity as quantity,
+       case when it.item->>'unitPrice' ~ '^-?[0-9.]+$' then (it.item->>'unitPrice')::numeric end as selling_price,
+       case when it.item->>'originalUnitPrice' ~ '^-?[0-9.]+$' then (it.item->>'originalUnitPrice')::numeric end as list_price,
+       sb.id as batch_id, sb.batch_no, sb.expiry_date, sb.manufacturer, sb.hsn_code, sb.pack, sb.mrp, sb.gst_percent,
+       sb.purchase_rate, sb.vendor_name as supplier, sb.invoice_number, sb.invoice_date,
+       -- what the batch cost us per unit and for the quantity given (empty when no batch was recorded), and how much of it came back
+       sb.unit_cost, round(-sm.quantity * sb.unit_cost, 2) as cost_amount,
+       coalesce((select sum(l.quantity) from public.pharmacy_return_lines l join public.pharmacy_returns r on r.id = l.return_id
+                 where r.kind = 'Patient' and r.bill_id = b.id and l.medication_id = sm.medication_id
+                   and l.batch_id is not distinct from sm.batch_id), 0) as returned_quantity
+from public.stock_movements sm
+join public.bills b on b.id = sm.source_id
+join public.medications med on med.id = sm.medication_id
+left join lateral (
+  select i as item from jsonb_array_elements(case when jsonb_typeof(b.items) = 'array' then b.items else '[]'::jsonb end) i
+  where i->>'medicationId' = sm.medication_id or lower(trim(i->>'description')) = lower(trim(med.name))
+  limit 1
+) it on true
+left join public.stock_batches sb on sb.id = sm.batch_id
+where sm.source_type = 'bill' and sm.reason = 'dispensed';
 
 -- -----------------------------------------------------------------------------
 -- Speed for the everyday screens

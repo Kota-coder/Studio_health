@@ -1,7 +1,8 @@
 
 import type { AuditLogEntry } from './patient';
 
-export type PaymentType = "Referral/CC" | "Material" | "Pharmacy" | "Salary" | "Doctor Fee" | "Other" | "";
+// "Vendor Bills" pays supplier invoices (it adds no stock); "Refund" is made by a patient return and is not entered here.
+export type PaymentType = "Referral/CC" | "Material" | "Pharmacy" | "Vendor Bills" | "Refund" | "Salary" | "Doctor Fee" | "Other" | "";
 // The name of one of the managed payment methods (payment_methods table), or "" before one is chosen.
 export type PaymentMethodSpent = string;
 
@@ -40,6 +41,8 @@ export interface Payment {
   
   purchasedMedications?: PurchasedMedicationItem[]; // For Pharmacy payment type
   purchasedMaterials?: PurchasedMaterialItem[]; // For Material payment type
+  purchaseInvoiceIds?: string[]; // For Vendor Bills: the supplier invoices this payment settles
+  appliedReturnIds?: string[]; // For Vendor Bills: stock returned to the vendor, deducted from this payment
 
   recordedByStaffId: number;
   recordedByStaffName: string;

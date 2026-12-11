@@ -2,7 +2,7 @@
 import type { InventoryItem, StockReason } from '@/types/inventory';
 
 export type StockStatus = 'out' | 'low' | 'ok';
-type StockLevels = Pick<InventoryItem, 'onHand' | 'reorderLevel' | 'used30Days'>;
+type StockLevels = Pick<InventoryItem, 'onHand' | 'reorderLevel' | 'maxLevel' | 'used30Days'>;
 
 // Keep at least two weeks of stock at the rate it was sold or used over the last 30 days
 // (the database's home_summary() counts low stock the same way).
@@ -37,9 +37,11 @@ export const STATUS_LABELS: Record<StockStatus, string> = { out: 'Out of stock',
 // Stock is valued at what it cost to buy (never below zero).
 export const stockValue = (item: Pick<InventoryItem, 'onHand' | 'unitCost'>) => Math.max(item.onHand, 0) * item.unitCost;
 
-// Order enough for four weeks of recent use (so two weeks are still left two weeks from now),
-// or twice the refill level set on the item, whichever is more.
+// With a "keep up to" level set, order back up to it. Otherwise order enough for four weeks of
+// recent use (so two weeks are still left two weeks from now), or twice the refill level set on
+// the item, whichever is more.
 export function suggestedOrder(item: StockLevels): number {
+  if (item.maxLevel != null && item.maxLevel > 0) return Math.max(Math.ceil(item.maxLevel - item.onHand), 0);
   const target = Math.max((item.reorderLevel ?? 0) * 2, Math.ceil(dailyUse(item) * COVER_DAYS * 2));
   return Math.max(Math.ceil(target - item.onHand), target > 0 ? 1 : 0);
 }
@@ -52,6 +54,8 @@ export const REASON_LABELS: Record<StockReason, string> = {
   used: 'Used',
   expired: 'Expired / damaged',
   adjustment: 'Stock count correction',
+  patient_return: 'Returned by a patient',
+  vendor_return: 'Returned to the vendor',
 };
 
 export const formatQty = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
