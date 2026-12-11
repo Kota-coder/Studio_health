@@ -4,8 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack -p 5000 -H 0.0.0.0",
-    "genkit:dev": "genkit start -- tsx src/ai/dev.ts",
-    "genkit:watch": "genkit start -- tsx --watch src/ai/dev.ts",
     "build": "next build",
     "start": "next start -p 5000 -H 0.0.0.0",
     "lint": "next lint",
@@ -13,7 +11,6 @@
     "migrate:hospitals": "node scripts/migrate-hospitals.mjs"
   },
   "dependencies": {
-    "@genkit-ai/googleai": "^1.0.4",
     "@radix-ui/react-accordion": "^1.2.3",
     "@radix-ui/react-alert-dialog": "^1.1.6",
     "@radix-ui/react-checkbox": "^1.1.4",
@@ -32,7 +29,6 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",
-    "genkit": "^1.0.4",
     "lucide-react": "^0.475.0",
     "next": "15.5.27",
     "react": "^18.3.1",
@@ -47,7 +43,6 @@
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
-    "genkit-cli": "^1.0.4",
     "pg": "^8.23.1",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",

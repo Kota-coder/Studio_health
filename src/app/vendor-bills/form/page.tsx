@@ -15,7 +15,7 @@ import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { scanVendorInvoice, type ScannedInvoice } from '@/ai/actions';
 import { medications as medicationsRepo, vendorBills, vendors as vendorsRepo } from '@/lib/data';
-import { formatExpiry, invoiceTotals, lineAmount, parseExpiry } from '@/lib/batches';
+import { formatExpiry, invoiceTotals, lineAmount, localDate, parseExpiry } from '@/lib/batches';
 import { formatINR } from '@/lib/format';
 import type { Medication } from '@/types/medication';
 import type { Vendor } from '@/types/vendor';
@@ -26,7 +26,9 @@ interface Line {
   expiry: string; quantity: string; freeQuantity: string; mrp: string; purchaseRate: string; discountPercent: string; gstPercent: string;
 }
 const blankLine = (key: number): Line => ({ key, medicationId: '', productName: '', hsnCode: '', pack: '', manufacturer: '', batchNo: '', expiry: '', quantity: '', freeQuantity: '', mrp: '', purchaseRate: '', discountPercent: '', gstPercent: '' });
-const n = (v: string) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+// A typed number: "1,250.50" is fine; anything else that is not a number is NaN (checked before saving).
+const parse = (v: string) => (v.trim() === '' ? 0 : Number(v.replace(/[,\s₹]/g, '')));
+const n = (v: string) => { const x = parse(v); return Number.isFinite(x) ? x : 0; };
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 
 // Best guess at which pharmacy item an invoice line is: the name contains the other, else most shared words.
@@ -35,17 +37,27 @@ function matchMedicine(name: string, meds: Medication[]): string {
   if (!target) return '';
   const exact = meds.find(m => norm(m.name) === target) ?? meds.find(m => { const x = norm(m.name); return x && (target.includes(x) || x.includes(target)); });
   if (exact) return exact.id;
-  const words = new Set(target.split(' ').filter(w => w.length > 2));
-  let best = ''; let bestScore = 0;
+  // Otherwise the item sharing the most words, ignoring dosage-form words; it must share at least
+  // half of the item's own words and be the only best match, else leave it for the person to choose.
+  const GENERIC = new Set(['tablet', 'tablets', 'tab', 'capsule', 'capsules', 'cap', 'syrup', 'injection', 'inj', 'suspension', 'drops', 'cream', 'ointment', 'gel']);
+  const words = new Set(target.split(' ').filter(w => w.length > 2 && !GENERIC.has(w)));
+  let best = ''; let bestScore = 0; let tie = false;
   for (const m of meds) {
-    const score = norm(m.name).split(' ').filter(w => words.has(w)).length;
-    if (score > bestScore) { best = m.id; bestScore = score; }
+    const own = norm(m.name).split(' ').filter(w => w.length > 2 && !GENERIC.has(w));
+    const score = own.filter(w => words.has(w)).length;
+    if (own.length === 0 || score * 2 < own.length) continue;
+    if (score > bestScore) { best = m.id; bestScore = score; tie = false; } else if (score === bestScore) tie = true;
   }
-  return bestScore >= 1 ? best : '';
+  return bestScore >= 1 && !tie ? best : '';
 }
 
 // Record a supplier invoice (or open one). Scanning a photo fills a draft; check it before saving.
 export default function VendorBillFormPage() {
+  const id = useSearchParams().get('id');
+  return <VendorBillForm key={id ?? 'new'} />; // a fresh form for each bill, so Back from a saved bill shows a blank one
+}
+
+function VendorBillForm() {
   const t = useT();
   const router = useRouter();
   const { toast } = useToast();
@@ -62,7 +74,7 @@ export default function VendorBillFormPage() {
   const [gstin, setGstin] = useState('');
   const [licences, setLicences] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [invoiceDate, setInvoiceDate] = useState(localDate());
   const [billType, setBillType] = useState<'Cash' | 'Credit'>('Credit');
   const [paid, setPaid] = useState(false);
   const [discount, setDiscount] = useState('');
@@ -72,10 +84,13 @@ export default function VendorBillFormPage() {
 
   useEffect(() => {
     Promise.all([medicationsRepo.list(), vendorsRepo.list(), viewId ? vendorBills.get(viewId) : Promise.resolve(null)])
-      .then(([m, v, inv]) => { setMeds(m); setVendorList(v); if (inv) setSaved(inv); })
+      .then(([m, v, inv]) => {
+        setMeds(m); setVendorList(v);
+        if (inv) setSaved(inv); else if (viewId) { toast({ title: t('Vendor bill not found'), variant: 'destructive' }); router.replace('/vendor-bills'); }
+      })
       .catch(() => toast({ title: t('Error'), description: t('Could not load the page.'), variant: 'destructive' }))
       .finally(() => setLoading(false));
-  }, [viewId, toast, t]);
+  }, [viewId, toast, t, router]);
 
   const totals = useMemo(() => invoiceTotals(lines.map(l => ({ quantity: n(l.quantity), purchaseRate: n(l.purchaseRate), discountPercent: n(l.discountPercent), gstPercent: n(l.gstPercent) })), n(discount)), [lines, discount]);
   const selectedVendor = vendorList.find(v => v.id === vendorId);
@@ -111,6 +126,9 @@ export default function VendorBillFormPage() {
       if (!l.batchNo.trim()) problems.push(`${label}: ${t('batch number is required.')}`);
       if (!parseExpiry(l.expiry)) problems.push(`${label}: ${t('expiry should look like 08/27.')}`);
       if (n(l.quantity) <= 0) problems.push(`${label}: ${t('quantity is required.')}`);
+      if ((['quantity', 'freeQuantity', 'mrp', 'purchaseRate', 'discountPercent', 'gstPercent'] as const).some(f => !Number.isFinite(parse(l[f]))))
+        problems.push(`${label}: ${t('a number is not valid.')}`);
+      else if (n(l.purchaseRate) <= 0 && n(l.freeQuantity) < n(l.quantity)) problems.push(`${label}: ${t('rate is required.')}`);
     });
     if (problems.length) { toast({ title: t('Check the form'), description: problems.slice(0, 4).join(' '), variant: 'destructive' }); return; }
     setSaving(true);
@@ -146,7 +164,7 @@ export default function VendorBillFormPage() {
       <PageHeader icon={PackagePlus} back={{ href: '/vendor-bills', label: t('Vendor Bills') }} title={`${saved.vendorName} · ${saved.invoiceNumber}`}
         description={`${saved.invoiceDate} · ${t(saved.billType)} · ${t(saved.paymentStatus)}${saved.vendorGstin ? ` · GSTIN ${saved.vendorGstin}` : ''}`}
         actions={<>
-          {saved.paymentStatus === 'Unpaid' && <Button variant="outline" onClick={async () => { await vendorBills.markPaid(saved.id, new Date().toISOString().slice(0, 10)); setSaved(await vendorBills.get(saved.id)); }}>{t('Mark paid')}</Button>}
+          {saved.paymentStatus === 'Unpaid' && <Button variant="outline" onClick={async () => { try { await vendorBills.markPaid(saved.id, localDate()); setSaved(await vendorBills.get(saved.id)); } catch (e) { toast({ title: t('Could not update'), description: e instanceof Error ? e.message : undefined, variant: 'destructive' }); } }}>{t('Mark paid')}</Button>}
           <Button variant="outline" onClick={remove}><Trash2 className="mr-2 h-4 w-4" />{t('Delete')}</Button>
         </>} />
       <Card><CardContent className="overflow-x-auto pt-6">

@@ -920,6 +920,21 @@ create index if not exists audit_log_entity_idx on public.audit_log (entity_type
 create index if not exists payment_transactions_bill_idx on public.payment_transactions (bill_id);
 create index if not exists stock_movements_medication_idx on public.stock_movements (medication_id, created_at desc) where medication_id is not null;
 create index if not exists stock_movements_material_idx on public.stock_movements (material_id, created_at desc) where material_id is not null;
+-- No repeats of reference data. Each index is skipped (with a notice) if the data already holds
+-- duplicates, so this file can still be re-run; clean the duplicates up, then run it again.
+do $$ begin create unique index if not exists vendors_name_idx on public.vendors (lower(trim(name)));
+exception when unique_violation then raise notice 'vendors_name_idx skipped: duplicate vendor names exist'; end $$;
+do $$ begin create unique index if not exists vendors_gstin_idx on public.vendors (upper(trim(gstin))) where coalesce(trim(gstin), '') <> '';
+exception when unique_violation then raise notice 'vendors_gstin_idx skipped: duplicate GSTINs exist'; end $$;
+do $$ begin create unique index if not exists medications_name_idx on public.medications (lower(trim(name)), lower(trim(coalesce(unit_of_measure, ''))));
+exception when unique_violation then raise notice 'medications_name_idx skipped: duplicate medicines exist'; end $$;
+do $$ begin create unique index if not exists materials_name_idx on public.materials (lower(trim(name)));
+exception when unique_violation then raise notice 'materials_name_idx skipped: duplicate materials exist'; end $$;
+do $$ begin create unique index if not exists medical_test_catalog_name_idx on public.medical_test_catalog (lower(trim(name)), lower(trim(coalesce(category, ''))));
+exception when unique_violation then raise notice 'medical_test_catalog_name_idx skipped: duplicate tests exist'; end $$;
+do $$ begin create unique index if not exists referring_doctors_name_idx on public.referring_doctors (lower(trim(name)), trim(coalesce(phone_number, '')));
+exception when unique_violation then raise notice 'referring_doctors_name_idx skipped: duplicate referring doctors exist'; end $$;
+create unique index if not exists stock_batches_batch_idx on public.stock_batches (invoice_id, medication_id, lower(trim(batch_no)));
 create unique index if not exists purchase_invoices_number_idx on public.purchase_invoices (lower(trim(vendor_name)), lower(trim(invoice_number)));
 create index if not exists purchase_invoices_date_idx on public.purchase_invoices (invoice_date desc);
 create index if not exists stock_batches_invoice_idx on public.stock_batches (invoice_id);
@@ -1139,12 +1154,18 @@ begin
           exit when remaining <= 0;
           batch := case when bt->>'batchId' ~ '^[0-9]+$' then (bt->>'batchId')::bigint end;
           take := least(case when bt->>'quantity' ~ '^\s*[0-9]+(\.[0-9]+)?\s*$' then (bt->>'quantity')::numeric else 0 end, remaining);
+          -- A batch gives only what it still holds (locked, so two bills cannot both take the last of it),
+          -- and a new bill cannot use an expired batch. Whatever a batch cannot give comes out loose.
           if batch is not null and take > 0
-             and exists (select 1 from public.stock_batches sb where sb.id = batch and sb.medication_id = med_id) then
-            insert into public.stock_movements
-              (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
-            values (med_id, batch, -take, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name);
-            remaining := remaining - take;
+             and exists (select 1 from public.stock_batches sb where sb.id = batch and sb.medication_id = med_id
+                         and (tg_op = 'UPDATE' or sb.expiry_date >= current_date) for update) then
+            take := least(take, greatest((select coalesce(sum(x.quantity), 0) from public.stock_movements x where x.batch_id = batch), 0));
+            if take > 0 then
+              insert into public.stock_movements
+                (medication_id, batch_id, quantity, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+              values (med_id, batch, -take, 'dispensed', 'bill', new.id, new.billed_on, note, new.processed_by_staff_id, new.processed_by_staff_name);
+              remaining := remaining - take;
+            end if;
           end if;
         end loop;
       end if;
@@ -2403,8 +2424,11 @@ create policy purchase_invoices_insert on public.purchase_invoices for insert to
   with check ((select public.page_allowed('vendorBills')));
 create policy purchase_invoices_update on public.purchase_invoices for update to authenticated
   using ((select public.page_allowed('vendorBills'))) with check ((select public.page_allowed('vendorBills')));
+-- Admins can delete any invoice; whoever may record invoices can delete one that has no batches
+-- (what is left behind when saving the lines fails).
 create policy purchase_invoices_delete on public.purchase_invoices for delete to authenticated
-  using ((select public.has_role(array['Super Admin', 'Admin'])));
+  using ((select public.has_role(array['Super Admin', 'Admin']))
+         or ((select public.page_allowed('vendorBills')) and not exists (select 1 from public.stock_batches sb where sb.invoice_id = purchase_invoices.id)));
 drop policy if exists stock_batches_select on public.stock_batches;
 drop policy if exists stock_batches_insert on public.stock_batches;
 drop policy if exists stock_batches_update on public.stock_batches;

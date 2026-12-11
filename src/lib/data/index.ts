@@ -61,8 +61,27 @@ function checkDeleted(result: { data: unknown; error: { message: string } | null
   if (!rows || rows.length === 0) throw new Error('You do not have permission to delete this record.');
 }
 
+// Plain words for the "already exists" errors the database raises (see the unique indexes in the schema).
+const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
+  [/vendors_name_idx/, 'A vendor with this name already exists.'],
+  [/vendors_gstin_idx/, 'Another vendor already has this GSTIN.'],
+  [/medications_name_idx/, 'A medicine with this name and unit already exists.'],
+  [/materials_name_idx/, 'A material with this name already exists.'],
+  [/medical_test_catalog_name_idx/, 'A test with this name and category already exists.'],
+  [/referring_doctors_name_idx/, 'A referring doctor with this name and phone number already exists.'],
+  [/purchase_invoices_number_idx/, 'This invoice number is already recorded for this vendor.'],
+  [/stock_batches_batch_idx/, 'The same batch number appears twice for one medicine on this invoice.'],
+  [/staff_email_key/, 'A staff member with this email already exists.'],
+  [/departments_name_key/, 'A department with this name already exists.'],
+  [/payment_methods_name_key/, 'A payment method with this name already exists.'],
+];
+function friendlyError(message: string): string {
+  if (!/duplicate key value|violates unique constraint/i.test(message)) return message;
+  return DUPLICATE_MESSAGES.find(([pattern]) => pattern.test(message))?.[1] ?? 'This already exists. Please check for a repeat.';
+}
+
 function check({ data, error }: { data: unknown; error: { message: string } | null }): any {
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(friendlyError(error.message));
   return data;
 }
 
@@ -491,12 +510,13 @@ export const vendorBills = {
       const header = fromRow<PurchaseInvoice>(check(await db().from('purchase_invoices').insert(toRow(invoice)).select().single()) as Row);
       const { error } = await db().from('stock_batches').insert(lines.map(l => ({ ...toRow(l), invoice_id: header.id })));
       if (error) {
-        await db().from('purchase_invoices').delete().eq('id', header.id);
-        throw new Error(/purchase_invoices_number_idx|duplicate/.test(error.message) ? 'This invoice number is already recorded for this vendor.' : error.message);
+        // Take the empty header back out; if that is refused, say so (it would block the invoice number).
+        const undone = await db().from('purchase_invoices').delete().eq('id', header.id).select('id');
+        if (undone.error || !undone.data?.length) throw new Error(`${friendlyError(error.message)} (Invoice ${header.id} was left without lines; an administrator can delete it.)`);
+        throw new Error(friendlyError(error.message));
       }
       return header;
     } catch (e) {
-      if (e instanceof Error && /purchase_invoices_number_idx/.test(e.message)) throw new Error('This invoice number is already recorded for this vendor.');
       throw e;
     } finally { invalidate('summary:'); }
   },
@@ -666,6 +686,15 @@ export const patients = invalidatesOnWrite({
       const rows = check(await dashboardQuery().or(`condition.neq.Discharged,updated_at.gte.${since}`));
       return (rows as Row[]).map(patientFromRow);
     });
+  },
+  // Patients who may be the same person: the same name, and the same date of birth or mobile number.
+  async findPossibleDuplicates(p: { firstName: string; lastName: string; dateOfBirth?: string; mobileNumber?: string }, excludeId?: number): Promise<Patient[]> {
+    const esc = (v: string) => v.trim().replace(/[%_,()]/g, ' ');
+    const rows = check(await db().from('patients').select('id, first_name, last_name, date_of_birth, mobile_number')
+      .ilike('first_name', esc(p.firstName)).ilike('last_name', esc(p.lastName)).limit(20));
+    const digits = (v?: string) => (v ?? '').replace(/\D/g, '').slice(-10);
+    return (rows as Row[]).map(r => fromRow<Patient>(r)).filter(x => x.id !== excludeId
+      && ((!!p.dateOfBirth && x.dateOfBirth === p.dateOfBirth) || (digits(p.mobileNumber).length >= 7 && digits(x.mobileNumber) === digits(p.mobileNumber))));
   },
   // Patients discharged before that, optionally only those whose name matches.
   async listOlderDischarged(nameSearch?: string): Promise<Patient[]> {

@@ -266,4 +266,8 @@ export const STOCK: Record<string, string> = {
   'Patients and care': 'రోగులు మరియు సంరక్షణ',
   'Financials': 'ఆర్థిక వివరాలు',
   'Duty and approvals': 'డ్యూటీ మరియు ఆమోదాలు',
+  'a number is not valid.': 'సంఖ్య సరైనది కాదు.',
+  'rate is required.': 'రేటు అవసరం.',
+  'Vendor bill not found': 'సరఫరాదారు బిల్లు కనబడలేదు',
+  'Could not update': 'అప్‌డేట్ చేయలేకపోయాం',
 };
