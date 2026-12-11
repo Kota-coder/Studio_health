@@ -15,6 +15,7 @@ export interface ModuleDefinition {
 
 export const MODULES: ModuleDefinition[] = [
   { key: 'billing', label: 'Billing', description: 'Patient bills, "Bill Test" and "Bill Meds" on the patient page.' },
+  { key: 'insurance', label: 'Insurance & Aarogyasri', description: 'Insurance or scheme details for admitted patients, the insurer\'s share of a bill, and claims followed up until the insurer pays.', requires: ['billing'] },
   { key: 'payments', label: 'Payments', description: 'Money paid out: salaries, supplies, doctor and referral fees.' },
   { key: 'doctorFees', label: 'Doctor Fees', description: "The attending doctor's fee per case, paid through Payments.", requires: ['departments', 'payments'] },
   { key: 'referringDoctors', label: 'Referrals', description: 'Referring doctors, and who referred each patient.' },
@@ -35,6 +36,19 @@ export const MODULES: ModuleDefinition[] = [
   { key: 'vendors', label: 'Vendors', description: 'Suppliers of medicines and materials.' },
   { key: 'aiAssist', label: 'AI Assist', description: 'Reads ID cards, prescriptions and lab reports from photos; summarises cases; tidies and translates notes. Photos and clinical text are sent to the AI provider the hospital has set up.' },
   { key: 'sampleData', label: 'Sample Data', description: 'Loading demo data for trying the app out.' },
+];
+
+// One-click settings for Hospital Profile → Menus and features. "Clinic & camps" keeps what an
+// outpatient clinic or a check-up camp needs (Quick Visits, billing, the test price list) and
+// switches off what only admitted patients use; "Full hospital" turns everything on.
+export const MODULE_PRESETS: Array<{ key: string; label: string; description: string; disabled: string[] }> = [
+  {
+    key: 'clinic', label: 'Clinic & camps (light)',
+    description: 'Quick Visits, camps, billing and the test price list. Off: lab and pharmacy queues, pharmacy and stock, vendors, insurance, departments, duty roster, referrals and payments out.',
+    disabled: ['insurance', 'payments', 'doctorFees', 'referringDoctors', 'referralFees', 'duty', 'departments', 'patientCare', 'labRequests', 'pharmacyOrders',
+      'medications', 'materials', 'inventory', 'vendorBills', 'vendors', 'aiAssist', 'sampleData'],
+  },
+  { key: 'full', label: 'Full hospital', description: 'Everything on, for hospitals that admit patients.', disabled: [] },
 ];
 
 const BY_KEY = new Map(MODULES.map(m => [m.key, m]));

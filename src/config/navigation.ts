@@ -3,7 +3,7 @@
 // The menu, the page guard (components/page-guard.tsx) and the page titles all come from here.
 import {
   AreaChart, Boxes, Building2, CalendarClock, ClipboardPlus, CreditCard, Database, FileText, FlaskConical, Microscope, ClipboardList, ShieldCheck,
-  FileSpreadsheet, HeartHandshake, BarChart3, HeartPulse, Tent, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
+  FileSpreadsheet, HeartHandshake, BarChart3, ShieldPlus, HeartPulse, Tent, Hospital, LayoutDashboard, Package, PackagePlus, Pill, Receipt, Truck, Users, Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { mayOpenPage, type PageAccess, type PageKey } from '@/config/permissions';
@@ -33,6 +33,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/referring-doctors', label: 'Referring Doctors', icon: HeartHandshake, section: 'Patients', page: 'referringDoctors', module: 'referringDoctors' },
 
   { href: '/billing', label: 'Billing', icon: CreditCard, section: 'Money', page: 'billing', module: 'billing', duties: ['collectPayments', 'collectPharmacy'] },
+  { href: '/insurance-claims', label: 'Insurance Claims', icon: ShieldPlus, section: 'Money', page: 'insuranceClaims', module: 'insurance' },
   { href: '/approvals', label: 'Approvals', icon: ShieldCheck, section: 'Money', page: 'approvals', module: 'billing' },
   { href: '/payments', label: 'Payments', icon: Receipt, section: 'Money', page: 'payments', module: 'payments' },
   { href: '/financial-dashboard', label: 'Financial Dashboard', icon: AreaChart, section: 'Money', page: 'financialDashboard', module: 'financialDashboard' },

@@ -158,6 +158,22 @@ export default function BillPrint() {
               <TableCell colSpan={labelSpan} className="text-right font-semibold">Total</TableCell>
               <TableCell className="text-right font-bold tabular-nums">{formatINR(bill.totalAmount)}</TableCell>
             </TableRow>
+            {(bill.insurerAmount ?? 0) > 0 && (
+              <>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right text-muted-foreground">
+                    Claimed from insurer{bill.insurerReceived ? ' (received)' : ' (to be received)'}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatINR(bill.insurerAmount ?? 0)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell colSpan={labelSpan} className="text-right font-semibold">
+                    Patient pays{bill.patientSharePaid ? ' (paid)' : ''}
+                  </TableCell>
+                  <TableCell className="text-right font-bold tabular-nums">{formatINR(bill.totalAmount - (bill.insurerAmount ?? 0))}</TableCell>
+                </TableRow>
+              </>
+            )}
           </TableFooter>
         </Table>
 

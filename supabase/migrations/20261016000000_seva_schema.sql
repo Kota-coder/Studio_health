@@ -1551,6 +1551,9 @@ begin
           or (tg_op = 'UPDATE' and (new.payment_status is distinct from old.payment_status
                                     or new.payment_method is distinct from old.payment_method
                                     or new.payment_date is distinct from old.payment_date)))
+     and coalesce(current_setting('seva.insurance_sync', true), '') <> 'on'
+     -- a new insured bill that is only 'Partially Paid' because its claim is already settled took nothing from the patient
+     and not (tg_op = 'INSERT' and new.insurer_amount > 0 and not new.patient_share_paid)
      and not public.responsible(case when pharmacy then 'collectPharmacy' else 'collectPayments' end) then
     raise exception '%', case when pharmacy then 'Payments for pharmacy bills are taken by the pharmacy.'
                               else 'Payments are taken by the billing department.' end;
@@ -1877,6 +1880,68 @@ begin
 end
 $$;
 
+-- Insurance structure (patients, claims, bill split) lives here because the money summaries below read it;
+-- the triggers and policies that go with it are in the Insurance section near the end of this file.
+alter table public.patients
+  add column if not exists insurance_scheme      text not null default 'None',
+  add column if not exists insurer_name          text default '',
+  add column if not exists insurance_number      text default '',   -- policy, card or Aarogyasri health card number
+  add column if not exists insurance_member_name text default '',   -- policy or card holder, if not the patient
+  add column if not exists insurance_valid_till  date,
+  add column if not exists insurance_notes       text default '',
+  add column if not exists insurance_documents   text[] not null default '{}';
+alter table public.patients drop constraint if exists patients_insurance_scheme_check;
+alter table public.patients add constraint patients_insurance_scheme_check
+  check (insurance_scheme in ('None', 'Aarogyasri', 'Private insurance', 'CGHS', 'ESI', 'Other government scheme'));
+
+create sequence if not exists public.insurance_claims_seq;
+create table if not exists public.insurance_claims (
+  id                    text primary key default 'claim_' || nextval('public.insurance_claims_seq'),
+  patient_id            bigint not null references public.patients (id) on delete restrict,
+  scheme                text not null default 'Private insurance',
+  insurer_name          text default '',
+  claim_number          text default '',
+  status                text not null default 'Preparing',
+  submitted_on          date,
+  approved_amount       numeric(12, 2),
+  received_amount       numeric(12, 2) not null default 0,
+  received_on           date,
+  payment_reference     text default '',
+  notes                 text default '',                 -- queries from the insurer, reasons for rejection
+  documents             text[] not null default '{}',    -- claim papers, approval letters, discharge summary
+  created_by_staff_id   bigint references public.staff (id) on delete set null,
+  created_by_staff_name text,
+  created_at            timestamptz not null default now(),
+  updated_at            timestamptz not null default now(),
+  constraint insurance_claims_status_check check (status in ('Preparing', 'Submitted', 'Query', 'Approved', 'Settled', 'Rejected')),
+  constraint insurance_claims_received_check check (received_amount >= 0)
+);
+create index if not exists insurance_claims_patient_idx on public.insurance_claims (patient_id);
+create index if not exists insurance_claims_status_idx on public.insurance_claims (status);
+
+alter table public.bills
+  add column if not exists insurer_amount      numeric(12, 2) not null default 0,
+  add column if not exists insurance_claim_id  text references public.insurance_claims (id) on delete set null,
+  add column if not exists patient_share_paid  boolean not null default false,
+  add column if not exists insurer_received    boolean not null default false;
+alter table public.bills drop constraint if exists bills_insurer_amount_check;
+alter table public.bills add constraint bills_insurer_amount_check check (insurer_amount >= 0);
+create index if not exists bills_insurance_claim_idx on public.bills (insurance_claim_id) where insurance_claim_id is not null;
+
+-- What has actually been collected on a bill: all of it when Paid; for an insured bill that is
+-- partly paid, whichever of the two shares is in; otherwise half (partial amounts are not kept).
+do $$ begin
+  alter table public.bills add column collected_amount numeric(12, 2) generated always as (
+    case payment_status
+      when 'Paid' then total_amount
+      when 'Partially Paid' then
+        case when insurer_amount > 0
+             then (case when patient_share_paid then total_amount - insurer_amount else 0 end)
+                  + (case when insurer_received then insurer_amount else 0 end)
+             else round(total_amount / 2, 2) end
+      else 0 end) stored;
+exception when duplicate_column then null; end $$;
+
 -- Financial Dashboard totals for a period (bills by billed_on, payments by paid_on; null
 -- dates = all time). The monthly series covers the period's months (at most 24), or the
 -- last 6 months for all time. Doctor and referral fee tables are what is owed now.
@@ -1904,7 +1969,7 @@ language sql stable security invoker set search_path = public as $$
   bill_months as (
     select date_trunc('month', billed_on) as month,
            sum(total_amount) as billed,
-           sum(case when payment_status = 'Paid' then total_amount else 0 end) as collected
+           sum(collected_amount) as collected
     from b group by 1
   ),
   payment_months as (
@@ -1942,10 +2007,9 @@ language sql stable security invoker set search_path = public as $$
     'billCount', (select count(*) from b),
     'paymentCount', (select count(*) from p),
     'totalBilled', (select coalesce(sum(total_amount), 0) from b),
-    -- "Partially Paid" bills count as half collected (partial amounts aren't recorded).
-    'totalCollected', (select round(coalesce(sum(case payment_status when 'Paid' then total_amount
-                                                                     when 'Partially Paid' then total_amount / 2
-                                                                     else 0 end), 0), 2) from b),
+    -- What was collected: Paid bills in full; Partially Paid ones by the shares that are in (half when
+    -- the bill has no insurer share, as partial amounts aren't recorded).
+    'totalCollected', (select round(coalesce(sum(collected_amount), 0), 2) from b),
     'totalSpent', (select coalesce(sum(amount), 0) from p),
     'billStatusCounts', (select coalesce(jsonb_object_agg(status, n), '{}') from
                            (select coalesce(nullif(payment_status, ''), 'Unknown') as status, count(*) as n from b group by 1) x),
@@ -1954,9 +2018,14 @@ language sql stable security invoker set search_path = public as $$
     'paymentTypeAmounts', (select coalesce(jsonb_object_agg(type, total), '{}') from
                              (select coalesce(nullif(payment_type, ''), 'Unknown') as type, sum(amount) as total from p group by 1) x),
     'receivedByMethod', (select coalesce(jsonb_object_agg(method, total), '{}') from
-                           (select coalesce(nullif(payment_method, ''), 'Not recorded') as method,
-                                   round(sum(case payment_status when 'Paid' then total_amount when 'Partially Paid' then total_amount / 2 else 0 end), 2) as total
-                            from b where payment_status in ('Paid', 'Partially Paid') group by 1) x),
+                           (select method, round(sum(amount), 2) as total from (
+                              select coalesce(nullif(payment_method, ''), 'Not recorded') as method,
+                                     collected_amount - case when insurer_received then insurer_amount else 0 end as amount
+                              from b where payment_status in ('Paid', 'Partially Paid')
+                              union all
+                              select 'Insurance', insurer_amount from b
+                              where insurer_received and insurer_amount > 0 and payment_status in ('Paid', 'Partially Paid')
+                            ) y where amount <> 0 group by method) x),
     'paidOutByMethod', (select coalesce(jsonb_object_agg(method, total), '{}') from
                           (select coalesce(nullif(payment_method, ''), 'Not recorded') as method, sum(amount) as total from p group by 1) x),
     'monthly', (select jsonb_agg(jsonb_build_object(
@@ -2072,7 +2141,7 @@ begin
       'todayCount', count(*) filter (where billed_on = today and payment_status <> 'Cancelled'),
       'todayAmount', coalesce(sum(total_amount) filter (where billed_on = today and payment_status <> 'Cancelled'), 0),
       'unpaidCount', count(*) filter (where payment_status in ('Unpaid', 'Partially Paid')),
-      'unpaidAmount', coalesce(sum(total_amount) filter (where payment_status in ('Unpaid', 'Partially Paid')), 0)))
+      'unpaidAmount', coalesce(sum(total_amount - collected_amount) filter (where payment_status in ('Unpaid', 'Partially Paid')), 0)))
       from public.bills);
   end if;
 
@@ -2640,6 +2709,105 @@ begin
   end loop;
 end
 $$;
+
+-- -----------------------------------------------------------------------------
+-- Insurance and Aarogyasri: scheme details on the patient, claims, and bills split in two
+-- -----------------------------------------------------------------------------
+-- A bill can have an insurer share (insurer_amount, claimed from the insurer) and a patient
+-- share (the rest). The bill is Paid only when both are in: the patient's share is paid
+-- (patient_share_paid) and the claim it belongs to is Settled (insurer_received). The database
+-- works out payment_status from those two facts for insured bills, so it cannot be Paid while
+-- the insurer still owes money. Bills without an insurer share behave exactly as before.
+
+
+create or replace function public.bills_insurance_status() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  claim_status text;
+begin
+  new.insurer_amount := least(greatest(coalesce(new.insurer_amount, 0), 0), coalesce(new.total_amount, 0));
+  if new.insurer_amount <= 0 then
+    new.patient_share_paid := false;
+    new.insurer_received := false;
+    return new;
+  end if;
+  select status into claim_status from public.insurance_claims where id = new.insurance_claim_id;
+  new.insurer_received := coalesce(claim_status = 'Settled', false);
+  if new.payment_status = 'Cancelled' then
+    return new;
+  end if;
+  -- Whoever takes payment marks the bill Paid (or Unpaid again) for the patient's share.
+  if tg_op = 'INSERT' or new.payment_status is distinct from old.payment_status then
+    if new.payment_status = 'Paid' then new.patient_share_paid := true;
+    elsif new.payment_status = 'Unpaid' then new.patient_share_paid := false;
+    end if;
+  end if;
+  new.payment_status := case
+    when new.patient_share_paid and new.insurer_received then 'Paid'
+    when new.patient_share_paid or new.insurer_received then 'Partially Paid'
+    else 'Unpaid' end;
+  if new.payment_status = 'Paid' then
+    new.payment_date := coalesce(nullif(new.payment_date, ''), to_char((now() at time zone 'Asia/Kolkata')::date, 'DD/MM/YYYY'));
+  end if;
+  return new;
+end
+$$;
+-- Named to run before the other checks on bills, so they see the worked-out status.
+drop trigger if exists bills_a_insurance_status on public.bills;
+create trigger bills_a_insurance_status before insert or update on public.bills
+  for each row execute function public.bills_insurance_status();
+
+-- Claims: who made it, when it changed, and the bills it covers follow its status.
+create or replace function public.insurance_claim_stamp() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.role() is distinct from 'service_role' then
+    if tg_op = 'INSERT' then
+      new.created_by_staff_id := public.current_staff_id();
+      new.created_by_staff_name := (select name from public.staff where id = new.created_by_staff_id);
+    else
+      new.created_by_staff_id := old.created_by_staff_id;
+      new.created_by_staff_name := old.created_by_staff_name;
+    end if;
+  end if;
+  if new.status = 'Settled' then
+    new.received_on := coalesce(new.received_on, (now() at time zone 'Asia/Kolkata')::date);
+  end if;
+  new.updated_at := now();
+  return new;
+end
+$$;
+drop trigger if exists insurance_claims_stamp on public.insurance_claims;
+create trigger insurance_claims_stamp before insert or update on public.insurance_claims
+  for each row execute function public.insurance_claim_stamp();
+
+create or replace function public.insurance_claim_sync_bills() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- The bills' own trigger works out their status again; this one update is allowed to change it.
+  perform set_config('seva.insurance_sync', 'on', true);
+  update public.bills set insurance_claim_id = insurance_claim_id where insurance_claim_id = new.id;
+  perform set_config('seva.insurance_sync', '', true);
+  return new;
+end
+$$;
+drop trigger if exists insurance_claims_sync_bills on public.insurance_claims;
+create trigger insurance_claims_sync_bills after update of status on public.insurance_claims
+  for each row when (old.status is distinct from new.status) execute function public.insurance_claim_sync_bills();
+
+alter table public.insurance_claims enable row level security;
+drop policy if exists insurance_claims_select on public.insurance_claims;
+drop policy if exists insurance_claims_insert on public.insurance_claims;
+drop policy if exists insurance_claims_update on public.insurance_claims;
+drop policy if exists insurance_claims_delete on public.insurance_claims;
+create policy insurance_claims_select on public.insurance_claims for select to authenticated
+  using ((select public.can_see_bills()));
+create policy insurance_claims_insert on public.insurance_claims for insert to authenticated
+  with check ((select public.can_see_bills()));
+create policy insurance_claims_update on public.insurance_claims for update to authenticated
+  using ((select public.can_see_bills())) with check ((select public.can_see_bills()));
+create policy insurance_claims_delete on public.insurance_claims for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
 
 -- Tell the API to pick up the changes straight away.
 notify pgrst, 'reload schema';

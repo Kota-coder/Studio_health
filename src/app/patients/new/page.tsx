@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils';
 import type { PatientAdmissionCondition, PatientCondition, PatientType } from '@/types/patient';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import type { ReferringDoctor } from '@/types/referringDoctor';
+import { INSURANCE_SCHEMES, type InsuranceScheme } from '@/types/insurance';
 
 const ExtractButton = ({ onClick, disabled }: { onClick?: () => void; disabled?: boolean }) => (
   <Button type="button" onClick={onClick} disabled={disabled} className="w-full bg-accent text-accent-foreground hover:bg-accent/90">
@@ -80,6 +81,7 @@ export default function RegisterPatientPage() {
   const { toast } = useToast();
   const aiOn = useFeatures().isOn('aiAssist');
   const referralsOn = useFeatures().isOn('referringDoctors');
+  const insuranceOn = useFeatures().isOn('insurance');
   const t = useT();
   const currentUser = useStaff();
 
@@ -100,6 +102,14 @@ export default function RegisterPatientPage() {
   const [observations, setObservations] = useState('');
   const [observationFiles, setObservationFiles] = useState<string[]>([]);
   const [admissionDate, setAdmissionDate] = useState<string | undefined>();
+  // Insurance or a scheme such as Aarogyasri, for claiming part of the bills later.
+  const [insuranceScheme, setInsuranceScheme] = useState<InsuranceScheme>('None');
+  const [insurerName, setInsurerName] = useState('');
+  const [insuranceNumber, setInsuranceNumber] = useState('');
+  const [insuranceMemberName, setInsuranceMemberName] = useState('');
+  const [insuranceValidTill, setInsuranceValidTill] = useState('');
+  const [insuranceNotes, setInsuranceNotes] = useState('');
+  const [insuranceDocuments, setInsuranceDocuments] = useState<string[]>([]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(editingId !== null);
   const [isSaving, setIsSaving] = useState(false);
@@ -116,6 +126,7 @@ export default function RegisterPatientPage() {
       setPatientPhotos([]);
       setConsentGiven(false);
       setReferredDoctorId(''); setReasonForVisit(''); setAdmissionCondition(''); setObservations(''); setObservationFiles([]); setAdmissionDate(undefined);
+      setInsuranceScheme('None'); setInsurerName(''); setInsuranceNumber(''); setInsuranceMemberName(''); setInsuranceValidTill(''); setInsuranceNotes(''); setInsuranceDocuments([]);
       if (quickVisitId) {
         quickVisitsRepo.get(quickVisitId).then(visit => {
           if (!visit) return;
@@ -164,6 +175,13 @@ export default function RegisterPatientPage() {
       setObservations(patient.initialObservationsText || '');
       setObservationFiles(patient.initialObservationAttachments || []);
       setAdmissionDate(patient.admissionDate || undefined);
+      setInsuranceScheme(patient.insuranceScheme || 'None');
+      setInsurerName(patient.insurerName || '');
+      setInsuranceNumber(patient.insuranceNumber || '');
+      setInsuranceMemberName(patient.insuranceMemberName || '');
+      setInsuranceValidTill(patient.insuranceValidTill || '');
+      setInsuranceNotes(patient.insuranceNotes || '');
+      setInsuranceDocuments(patient.insuranceDocuments || []);
     }).catch(error => {
       console.error("Error loading patient:", error);
       toast({ title: "Error", description: "Could not load patient.", variant: "destructive" });
@@ -229,6 +247,7 @@ export default function RegisterPatientPage() {
   const uploadPatientImages = async (patientId: number) => ({
     idCardImages: isAadhaarCard(form.idCardType) ? [] : await uploadNewImages(idCardImages, `patients/${patientId}/id-card`),
     patientPhotos: await uploadNewImages(patientPhotos, `patients/${patientId}/photo`),
+    ...(insuranceScheme !== 'None' ? { insuranceDocuments: await uploadNewImages(insuranceDocuments, `patients/${patientId}/insurance`) } : {}),
   });
 
   const savePatient = async () => {
@@ -236,6 +255,17 @@ export default function RegisterPatientPage() {
     if (!patientData) return;
     const name = `${patientData.firstName} ${patientData.lastName}`;
     const hasAdmission = !!(reasonForVisit && admissionCondition);
+    const insured = insuranceScheme !== 'None';
+    if (insured && !insuranceNumber.trim()) {
+      toast({ title: t('Check the insurance details'), description: t('Enter the policy, card or health card number, or choose "None".'), variant: 'destructive' });
+      document.getElementById('insuranceNumber')?.focus();
+      return;
+    }
+    // Choosing "None" clears the rest, so nothing stale is left on the record.
+    const insurance = insured ? {
+      insuranceScheme, insurerName: insurerName.trim(), insuranceNumber: insuranceNumber.trim(), insuranceMemberName: insuranceMemberName.trim(),
+      insuranceValidTill: insuranceValidTill || null, insuranceNotes: insuranceNotes.trim(),
+    } : { insuranceScheme: 'None' as InsuranceScheme, insurerName: '', insuranceNumber: '', insuranceMemberName: '', insuranceValidTill: null, insuranceNotes: '', insuranceDocuments: [] as string[] };
 
     setIsSaving(true);
     try {
@@ -256,13 +286,14 @@ export default function RegisterPatientPage() {
       if (editingId !== null) {
         id = editingId;
         await patientsRepo.update(id, {
-          ...patientData, ...admission, ...(await uploadPatientImages(id)),
+          ...patientData, ...admission, ...insurance, ...(await uploadPatientImages(id)),
           ...(hasAdmission ? { initialObservationAttachments: await uploadNewImages(observationFiles, `patients/${id}/admission`) } : {}),
         }, { actionType: "Patient Details Updated", details: hasAdmission ? "Patient and admission details updated." : "Patient basic details updated." });
       } else {
         const newPatient = await patientsRepo.create({
           ...patientData,
           ...admission,
+          ...insurance,
           assignedStaffIds: [],
           admissionCondition: hasAdmission ? admissionCondition : "",
           consentGivenAt: new Date().toISOString(),
@@ -274,7 +305,7 @@ export default function RegisterPatientPage() {
         // Images are filed under the patient's ID, which only exists after the insert.
         const images = await uploadPatientImages(id);
         const files = hasAdmission ? await uploadNewImages(observationFiles, `patients/${id}/admission`) : [];
-        if (images.idCardImages.length > 0 || images.patientPhotos.length > 0 || files.length > 0) {
+        if (images.idCardImages.length > 0 || images.patientPhotos.length > 0 || files.length > 0 || (images.insuranceDocuments?.length ?? 0) > 0) {
           await patientsRepo.update(id, { ...images, ...(files.length ? { initialObservationAttachments: files } : {}) }, { actionType: "Images Added", details: "ID card, patient photos and/or admission attachments saved." });
         }
       }
@@ -500,6 +531,57 @@ export default function RegisterPatientPage() {
                 value={observationFiles} onChange={setObservationFiles} />
             </div>
           </Card>
+
+          {/* Insurance is for admitted patients: shown for inpatients, or when the patient already has a scheme on record. */}
+          {insuranceOn && (form.patientType === 'Inpatient' || insuranceScheme !== 'None') && (
+          <Card className="bg-muted p-4">
+            <CardTitle className="mb-1 text-lg">{t('Insurance / Aarogyasri')}</CardTitle>
+            <p className="mb-4 text-sm text-muted-foreground">{t('Optional: if part of the bills will be claimed from an insurer or a scheme, note it here. Claims are followed up later from Insurance Claims.')}</p>
+            <div className="grid gap-4">
+              <div>
+                <Label htmlFor="insuranceScheme">{t('Scheme')}</Label>
+                <Select value={insuranceScheme} onValueChange={v => setInsuranceScheme(v as InsuranceScheme)}>
+                  <SelectTrigger id="insuranceScheme"><SelectValue /></SelectTrigger>
+                  <SelectContent>{INSURANCE_SCHEMES.map(s => <SelectItem key={s} value={s}>{t(s === 'None' ? 'None (patient pays)' : s)}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              {insuranceScheme !== 'None' && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <Label htmlFor="insurerName">{insuranceScheme === 'Private insurance' ? t('Insurer or TPA') : t('Scheme office or TPA (optional)')}</Label>
+                      <Input id="insurerName" value={insurerName} onChange={e => setInsurerName(e.target.value)} />
+                    </div>
+                    <div>
+                      <Label htmlFor="insuranceNumber">{insuranceScheme === 'Aarogyasri' ? t('Aarogyasri health card number *') : t('Policy or card number *')}</Label>
+                      <Input id="insuranceNumber" value={insuranceNumber} onChange={e => setInsuranceNumber(e.target.value)} autoComplete="off" />
+                    </div>
+                    <div>
+                      <Label htmlFor="insuranceMemberName">{t('Card holder (if not the patient)')}</Label>
+                      <Input id="insuranceMemberName" value={insuranceMemberName} onChange={e => setInsuranceMemberName(e.target.value)} />
+                    </div>
+                    <div>
+                      <Label htmlFor="insuranceValidTill">{t('Valid till')}</Label>
+                      <Input id="insuranceValidTill" type="date" value={insuranceValidTill} onChange={e => setInsuranceValidTill(e.target.value)} />
+                    </div>
+                  </div>
+                  <div>
+                    <Label htmlFor="insuranceNotes">{t('Notes')}</Label>
+                    <Textarea id="insuranceNotes" value={insuranceNotes} onChange={e => setInsuranceNotes(e.target.value)} rows={2}
+                      placeholder={t('Cover limit, room entitlement, anything the claim will need')} />
+                  </div>
+                  <div>
+                    <Label>{t('Scanned card and documents')}</Label>
+                    <div className="mt-1">
+                      <ImageAttachments images={insuranceDocuments} onChange={setInsuranceDocuments}
+                        itemLabel="Insurance document" uploadedTitle="Insurance documents added" />
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </Card>
+          )}
 
           <Button onClick={savePatient} disabled={isSaving} className="h-auto w-full whitespace-normal py-3 text-lg">
             <Save className="mr-2 h-5 w-5" /> {isSaving ? t('Saving…') : editing ? t('Update Patient Record') : t('Save Patient Record')}

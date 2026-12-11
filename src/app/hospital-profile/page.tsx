@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageBody, PageHeader } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { MODULES, blockedBy } from '@/config/modules';
+import { MODULES, MODULE_PRESETS, blockedBy } from '@/config/modules';
 import { hospitalProfile as profileRepo } from '@/lib/data';
 import { invalidate } from '@/lib/data/cache';
 import { useBranding } from '@/components/branding-provider';
@@ -261,7 +261,19 @@ export default function HospitalProfilePage() {
                 you can switch it back on at any time. Patients, Staff and this page are always on.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              <div className="grid gap-2 sm:grid-cols-2">
+                {MODULE_PRESETS.map(preset => {
+                  const active = preset.disabled.length === disabledModules.length && preset.disabled.every(k => disabledModules.includes(k));
+                  return (
+                    <button key={preset.key} type="button" onClick={() => setDisabledModules(preset.disabled)} aria-pressed={active}
+                      className={`rounded-md border p-3 text-left text-sm transition-colors hover:bg-muted/60 ${active ? 'border-primary bg-primary/5' : ''}`}>
+                      <span className="block font-medium">{t(preset.label)}{active ? ` · ${t('current')}` : ''}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">{preset.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
               <ul className="divide-y rounded-md border">
                 {MODULES.map(m => {
                   const on = !disabledModules.includes(m.key);

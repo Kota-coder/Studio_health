@@ -23,6 +23,7 @@ import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
 import type { Camp, QuickVisit } from '@/types/quickVisit';
+import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
 
 // A patient who may be the person on a quick visit, and why (same mobile number or same name).
 export type PatientMatch = Pick<Patient, 'id' | 'firstName' | 'lastName' | 'dateOfBirth' | 'mobileNumber' | 'gender'> & { reason: 'mobile' | 'name' };
@@ -195,6 +196,35 @@ export const materials = {
 };
 export const vendors = table<Vendor>('vendors', 'name', [], REFERENCE_TTL);
 export const camps = table<Camp>('camps', 'camp_date', ['created_at'], REFERENCE_TTL);
+// Insurance claims: what is claimed from an insurer or scheme such as Aarogyasri, and what came back.
+// Changing a claim's status updates the bills it covers, so their summaries are read again.
+const claimTable = table<InsuranceClaim>('insurance_claims', 'created_at', ['created_at', 'updated_at', 'created_by_staff_id', 'created_by_staff_name']);
+const claimFromRow = (c: InsuranceClaim): InsuranceClaim => ({
+  ...c, approvedAmount: numberOrNull(c.approvedAmount), receivedAmount: Number(c.receivedAmount ?? 0), documents: c.documents ?? [],
+});
+export const insuranceClaims = invalidatesOnWrite({
+  async list(): Promise<InsuranceClaim[]> { return (await claimTable.list()).map(claimFromRow).reverse(); },
+  async get(id: string): Promise<InsuranceClaim | null> { const c = await claimTable.get(id); return c ? claimFromRow(c) : null; },
+  async forPatient(patientId: number): Promise<InsuranceClaim[]> {
+    const rows = check(await db().from('insurance_claims').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }));
+    return (rows as Row[]).map(r => claimFromRow(fromRow<InsuranceClaim>(r)));
+  },
+  create: (claim: Omit<InsuranceClaim, 'id' | 'createdAt' | 'updatedAt'>) => claimTable.create(claim as Omit<InsuranceClaim, 'id'>),
+  update: (id: string, changes: Partial<InsuranceClaim>) => claimTable.update(id, changes),
+  remove: (id: string) => claimTable.remove(id),
+  // The bills that have an insurer share: what each claim covers and what is still owed.
+  async insuredBills(): Promise<InsuredBill[]> {
+    const rows = check(await db().from('bills').select('id, billing_code, patient_id, patient_name, bill_date, total_amount, insurer_amount, insurance_claim_id, payment_status, patient_share_paid, insurer_received')
+      .gt('insurer_amount', 0).order('created_at', { ascending: false }));
+    return (rows as Row[]).map(r => {
+      const b = fromRow<InsuredBill>(r);
+      return { ...b, totalAmount: Number(b.totalAmount), insurerAmount: Number(b.insurerAmount) };
+    });
+  },
+}, ['create', 'update', 'remove'], ['summary:', 'dashboard:']);
+
+export type InsuredBill = Pick<Bill, 'id' | 'billingCode' | 'patientId' | 'patientName' | 'billDate' | 'totalAmount' | 'insuranceClaimId' | 'paymentStatus' | 'patientSharePaid' | 'insurerReceived'> & { insurerAmount: number };
+
 // Quick visits: a fast check-up without registration (see quick_visits in the schema).
 const quickVisitTable = table<QuickVisit>('quick_visits', 'created_at', ['created_at', 'created_by_staff_name', 'created_by_staff_id', 'consent_given_at']);
 const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
@@ -787,6 +817,12 @@ export const patients = invalidatesOnWrite({
     return (check(await query) as Row[]).map(patientFromRow);
   },
 
+  // The scheme a patient is insured under, for bills that are partly claimed from an insurer.
+  async insuranceOf(id: number): Promise<{ scheme: InsuranceScheme; insurerName: string }> {
+    const row = check(await db().from('patients').select('insurance_scheme, insurer_name').eq('id', id).maybeSingle()) as Row | null;
+    return { scheme: (row?.insurance_scheme as InsuranceScheme) ?? 'None', insurerName: (row?.insurer_name as string) ?? '' };
+  },
+
   // Patients still in care per department (one small column, counted here).
   activeCountByDepartment(): Promise<Map<number, number>> {
     return cached('dashboard:departmentCounts', DASHBOARD_TTL, async () => {
@@ -1078,12 +1114,18 @@ function billFromRow(row: Row): Bill {
   bill.discountAmount = Number(bill.discountAmount ?? 0);
   bill.discountPercent = numberOrNull(bill.discountPercent);
   bill.discountStatus = bill.discountStatus ?? 'None';
+  bill.insurerAmount = Number(bill.insurerAmount ?? 0);
+  bill.collectedAmount = Number(bill.collectedAmount ?? 0);
   bill.auditLog = [];
   return bill;
 }
 
+// Worked out by the database; never written from the app.
+const BILL_DERIVED_COLUMNS = ['collected_amount', 'patient_share_paid', 'insurer_received'];
+
 const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, discount_status, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
-  + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at';
+  + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at, '
+  + 'insurer_amount, insurance_claim_id, patient_share_paid, insurer_received, collected_amount';
 
 export const bills = invalidatesOnWrite({
   // brief: only what a list row shows (no items or attachments), for the Billing list.
@@ -1108,7 +1150,9 @@ export const bills = invalidatesOnWrite({
   },
 
   async create(fields: BillFields, auditDetails?: string): Promise<Bill> {
-    const row = check(await db().from('bills').insert(toRow(fields)).select().single());
+    const insertRow = toRow(fields);
+    for (const key of BILL_DERIVED_COLUMNS) delete insertRow[key];
+    const row = check(await db().from('bills').insert(insertRow).select().single());
     const bill = billFromRow(row as Row);
     await addAuditEntry('bill', bill.id, 'Bill Created', auditDetails ?? `Bill ${bill.id} created.`);
     return bill;
@@ -1117,6 +1161,7 @@ export const bills = invalidatesOnWrite({
   async update(id: string, changes: Partial<BillFields>, audit: { actionType: string; details: string }): Promise<void> {
     const row = toRow(changes);
     delete row.id; delete row.created_at; delete row.audit_log;
+    for (const key of BILL_DERIVED_COLUMNS) delete row[key];
     check(await db().from('bills').update(row).eq('id', id));
     await addAuditEntry('bill', id, audit.actionType, audit.details);
   },

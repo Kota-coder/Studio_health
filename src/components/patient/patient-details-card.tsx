@@ -1,7 +1,7 @@
 "use client";
 
 import Link from '@/components/app-link';
-import { Activity, BriefcaseMedical, CalendarDays, Edit3, FileText, Home, Mail, Phone, User, UserCircle, Users, UserSquare2 } from 'lucide-react';
+import { Activity, BriefcaseMedical, ShieldPlus, CalendarDays, Edit3, FileText, Home, Mail, Phone, User, UserCircle, Users, UserSquare2 } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -50,6 +50,10 @@ export function PatientDetailsCard({ patient, referredBy }: { patient: Patient; 
             <Detail label="Date of Birth" value={patient.dateOfBirth && date(patient.dateOfBirth)} icon={CalendarDays} />
             <Detail label="Reason for Visit" value={patient.reasonForVisit || 'N/A'} icon={FileText} />
             {referredBy !== undefined && <Detail label="Referred By" value={referredBy || 'N/A'} icon={BriefcaseMedical} />}
+            {patient.insuranceScheme && patient.insuranceScheme !== 'None' && (
+              <Detail label="Insurance" icon={ShieldPlus} className="sm:col-span-2"
+                value={`${patient.insuranceScheme}${patient.insurerName ? ` · ${patient.insurerName}` : ''}${patient.insuranceNumber ? ` · ${patient.insuranceNumber}` : ''}${patient.insuranceValidTill ? ` · ${t('valid till')} ${date(patient.insuranceValidTill)}` : ''}`} />
+            )}
             <Detail label="Emergency Contact" value={patient.emergencyContactName} icon={UserCircle} />
             <Detail label="Emergency Mobile" value={patient.emergencyContactNumber} icon={Phone} />
           </div>
@@ -71,6 +75,13 @@ export function PatientDetailsCard({ patient, referredBy }: { patient: Patient; 
                 <Detail label="Condition at Admission" value={patient.admissionCondition || 'N/A'} icon={Activity} />
               </div>
               <Detail label="Initial Observations" value={patient.initialObservationsText} icon={FileText} />
+              {patient.insuranceScheme && patient.insuranceScheme !== 'None' && (
+                <>
+                  <Detail label="Card holder" value={patient.insuranceMemberName} icon={User} />
+                  <Detail label="Insurance notes" value={patient.insuranceNotes} icon={FileText} />
+                  <AttachmentList paths={patient.insuranceDocuments} label="Insurance documents" size="h-24 w-24 sm:h-32 sm:w-32" />
+                </>
+              )}
               <AttachmentList paths={patient.idCardImages} label="Scanned ID Card" size="h-24 w-24 sm:h-32 sm:w-32" />
               <AttachmentList paths={patient.initialObservationAttachments} label="Admission Attachments" size="h-24 w-24 sm:h-32 sm:w-32" />
             </AccordionContent>

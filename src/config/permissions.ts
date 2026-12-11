@@ -16,6 +16,8 @@ export const PAGE_ROLES = {
   camps: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
   // People seen per day and how each camp location is doing.
   visitInsights: ["Super Admin", "Admin", "Doctor", "Accounts"],
+  // Claims to insurers and schemes such as Aarogyasri: sent, followed up and settled by the billing staff.
+  insuranceClaims: ["Super Admin", "Admin", "Receptionist", "Accounts"],
   // The pharmacy's queue of medicines ordered on patient pages (home_summary() likewise).
   pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible
