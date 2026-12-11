@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from '@/components/app-link';
-import { CreditCard, Download, Eye, Microscope, Pill, PlusCircle, Printer, ScanLine, Search, Stethoscope, Trash2 } from 'lucide-react';
+import { BedDouble, CreditCard, Download, Eye, Microscope, Pill, PlusCircle, Printer, ScanLine, Search, Stethoscope, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -238,6 +238,7 @@ export default function BillingPage() {
                     <TableCell className="hidden sm:table-cell">
                       {bill.billCategory === 'Pharmacy' && <Pill className="mr-1 inline-block h-4 w-4 text-green-600" />}
                       {bill.billCategory === 'Lab' && <Microscope className="mr-1 inline-block h-4 w-4 text-purple-600" />}
+                      {bill.billCategory === 'Room' && <BedDouble className="mr-1 inline-block h-4 w-4 text-rose-600" />}
                       {bill.billCategory === 'Radiology' && <ScanLine className="mr-1 inline-block h-4 w-4 text-sky-600" />}
                       {(bill.billCategory === 'Treatment' || (!bill.billCategory && bill.billType === 'Treatment')) && <Stethoscope className="mr-1 inline-block h-4 w-4 text-blue-600" />}
                       {bill.billCategory ? t(billCategoryLabel(bill.billCategory)) : bill.billType ? t(bill.billType) : '—'}

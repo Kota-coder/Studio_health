@@ -764,8 +764,10 @@ alter table public.bills add column if not exists billing_code  text;
 create sequence if not exists public.billing_code_pha_seq;
 create sequence if not exists public.billing_code_lab_seq;
 create sequence if not exists public.billing_code_rad_seq;
+create sequence if not exists public.billing_code_bed_seq;
 create sequence if not exists public.billing_code_trt_seq;
 -- Medical history, kept on the patient and shown at the top of the patient page.
+alter table public.patients add column if not exists patient_type         text;
 alter table public.patients add column if not exists allergies           text;
 alter table public.patients add column if not exists chronic_conditions  text;
 alter table public.patients add column if not exists past_history        text;
@@ -853,6 +855,9 @@ alter table public.materials   add column if not exists reorder_level numeric(12
 -- Constraints (named, so they can be re-applied)
 -- -----------------------------------------------------------------------------
 
+alter table public.patients drop constraint if exists patients_patient_type_check;
+alter table public.patients add constraint patients_patient_type_check
+  check (patient_type is null or patient_type in ('Inpatient', 'Outpatient', 'Other'));
 alter table public.patients drop constraint if exists patients_doctor_fee_status_check;
 alter table public.patients add constraint patients_doctor_fee_status_check
   check (doctor_fee_status in ('Pending', 'Paid'));
@@ -1483,20 +1488,21 @@ begin
   if category = 'Pharmacy' then prefix := 'PHA'; n := nextval('public.billing_code_pha_seq');
   elsif category = 'Lab' then prefix := 'LAB'; n := nextval('public.billing_code_lab_seq');
   elsif category = 'Radiology' then prefix := 'RAD'; n := nextval('public.billing_code_rad_seq');
+  elsif category = 'Room' then prefix := 'BED'; n := nextval('public.billing_code_bed_seq');
   else prefix := 'TRT'; n := nextval('public.billing_code_trt_seq');
   end if;
   return prefix || '-' || case when n < 100000 then lpad(n::text, 5, '0') else n::text end;
 end
 $$;
 
--- A bill's kind follows its type (pharmacy bills are Pharmacy; others are Treatment, Lab or
--- Radiology), and its code is given once, by the database, when the bill is created.
+-- A bill's kind follows its type (pharmacy bills are Pharmacy; others are Treatment, Lab,
+-- Radiology or Room: bed and ICU charges), and its code is given once, by the database, when the bill is created.
 create or replace function public.stamp_billing_code() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if new.bill_type = 'Pharmacy' then
     new.bill_category := 'Pharmacy';
-  elsif new.bill_category is null or new.bill_category not in ('Lab', 'Radiology', 'Treatment') then
+  elsif new.bill_category is null or new.bill_category not in ('Lab', 'Radiology', 'Room', 'Treatment') then
     new.bill_category := 'Treatment';
   end if;
   if tg_op = 'INSERT' then

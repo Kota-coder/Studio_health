@@ -4,7 +4,8 @@ import { useFeatures } from '@/hooks/use-features';
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ChevronRight, Save, UserPlus } from 'lucide-react';
+import Link from '@/components/app-link';
+import { Save, UserPlus } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardTitle } from '@/components/ui/card';
@@ -16,16 +17,19 @@ import { Textarea } from '@/components/ui/textarea';
 import { DateField, parseDMY } from '@/components/date-field';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { ImageAttachments } from '@/components/registration/image-attachments';
+import { AttachmentPicker } from '@/components/patient/attachment-picker';
 import type { ScannedDetails } from '@/components/registration/id-card-scan';
 import { useT } from '@/components/language-provider';
 import { useStaff } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { isAadhaarCard, maskAadhaarNumber } from '@/lib/aadhaar';
-import { patients as patientsRepo, type PatientFields } from '@/lib/data';
+import { patients as patientsRepo, referringDoctors as referringDoctorsRepo, type PatientFields } from '@/lib/data';
 import { formatDate, patientDisplayId } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
 import { cn } from '@/lib/utils';
-import type { PatientCondition } from '@/types/patient';
+import type { PatientAdmissionCondition, PatientCondition, PatientType } from '@/types/patient';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import type { ReferringDoctor } from '@/types/referringDoctor';
 
 const ExtractButton = ({ onClick, disabled }: { onClick?: () => void; disabled?: boolean }) => (
   <Button type="button" onClick={onClick} disabled={disabled} className="w-full bg-accent text-accent-foreground hover:bg-accent/90">
@@ -41,6 +45,11 @@ const IdCardScan = dynamic(() => import('@/components/registration/id-card-scan'
 
 const ID_CARD_TYPES = ["Aadhar Card", "Driver's License", "PAN Card", "Voter ID", "Passport"];
 const GENDER_OPTIONS = ["Male", "Female", "Other"];
+const REASONS_FOR_VISIT = [
+  'Routine Checkup', 'New Symptom', 'Follow-up', 'Emergency', 'Injury', 'Pre-operative Assessment',
+  'Post-operative Care', 'Referral', 'Second Opinion', 'Medication Refill', 'Other',
+];
+const ADMISSION_CONDITIONS: PatientAdmissionCondition[] = ['Stable', 'Guarded', 'Serious', 'Critical', 'Undetermined'];
 const PATIENT_CONDITIONS: PatientCondition[] = ["Critical", "Medium", "Low", "Unassigned"];
 
 // Bump when the consent wording below changes, so records show which text was agreed to.
@@ -51,12 +60,17 @@ const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 const isValidMobileNumber = (number: string) => /^[0-9]{10}$/.test(number);
 
 type FormFields = Pick<PatientFields, 'firstName' | 'lastName' | 'gender' | 'dateOfBirth' | 'mobileNumber' | 'emailAddress' | 'address'
-  | 'idCardType' | 'idNumber' | 'emergencyContactName' | 'emergencyContactNumber'> & { condition: PatientCondition; idCardType: string };
+  | 'idCardType' | 'idNumber' | 'emergencyContactName' | 'emergencyContactNumber'> & { condition: PatientCondition; idCardType: string; patientType: PatientType | '' };
 
 const EMPTY_FORM: FormFields = {
   firstName: '', lastName: '', gender: '', dateOfBirth: '', mobileNumber: '', emailAddress: '', address: '',
-  idCardType: '', idNumber: '', emergencyContactName: '', emergencyContactNumber: '', condition: 'Unassigned',
+  idCardType: '', idNumber: '', emergencyContactName: '', emergencyContactNumber: '', condition: 'Unassigned', patientType: 'Outpatient',
 };
+const PATIENT_TYPES: Array<{ value: PatientType; label: string; hint: string }> = [
+  { value: 'Outpatient', label: 'Outpatient (OP)', hint: 'Visits and goes home the same day' },
+  { value: 'Inpatient', label: 'Inpatient (IP)', hint: 'Admitted to a bed or ICU' },
+  { value: 'Other', label: 'Other', hint: 'Emergency, day care, check-up or anything else' },
+];
 
 // Registers a patient, or edits one with ?editPatientId=7. Records DPDP consent for new
 // patients; Aadhaar card images are never stored and only the last 4 digits are kept.
@@ -65,6 +79,7 @@ export default function RegisterPatientPage() {
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const aiOn = useFeatures().isOn('aiAssist');
+  const referralsOn = useFeatures().isOn('referringDoctors');
   const t = useT();
   const currentUser = useStaff();
 
@@ -75,9 +90,21 @@ export default function RegisterPatientPage() {
   const [idCardImages, setIdCardImages] = useState<string[]>([]);
   const [patientPhotos, setPatientPhotos] = useState<string[]>([]);
   const [consentGiven, setConsentGiven] = useState(false);
+  // Admission details, on the same page as the registration.
+  const [referringDoctors, setReferringDoctors] = useState<ReferringDoctor[]>([]);
+  const [referredDoctorId, setReferredDoctorId] = useState('');
+  const [reasonForVisit, setReasonForVisit] = useState('');
+  const [admissionCondition, setAdmissionCondition] = useState<PatientAdmissionCondition>('');
+  const [observations, setObservations] = useState('');
+  const [observationFiles, setObservationFiles] = useState<string[]>([]);
+  const [admissionDate, setAdmissionDate] = useState<string | undefined>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(editingId !== null);
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (referralsOn) referringDoctorsRepo.list().then(setReferringDoctors).catch(() => {});
+  }, [referralsOn]);
 
   useEffect(() => {
     setFieldErrors({});
@@ -86,6 +113,7 @@ export default function RegisterPatientPage() {
       setIdCardImages([]);
       setPatientPhotos([]);
       setConsentGiven(false);
+      setReferredDoctorId(''); setReasonForVisit(''); setAdmissionCondition(''); setObservations(''); setObservationFiles([]); setAdmissionDate(undefined);
       setIsLoading(false);
       return;
     }
@@ -109,10 +137,17 @@ export default function RegisterPatientPage() {
         emergencyContactName: patient.emergencyContactName,
         emergencyContactNumber: patient.emergencyContactNumber,
         condition: patient.condition || 'Unassigned',
+        patientType: patient.patientType || '',
       });
       setIdCardImages(patient.idCardImages || []);
       setPatientPhotos(patient.patientPhotos || []);
       setConsentGiven(!!patient.consentGivenAt);
+      setReferredDoctorId(patient.referredDoctorId?.toString() || '');
+      setReasonForVisit(patient.reasonForVisit || '');
+      setAdmissionCondition(patient.admissionCondition || '');
+      setObservations(patient.initialObservationsText || '');
+      setObservationFiles(patient.initialObservationAttachments || []);
+      setAdmissionDate(patient.admissionDate || undefined);
     }).catch(error => {
       console.error("Error loading patient:", error);
       toast({ title: "Error", description: "Could not load patient.", variant: "destructive" });
@@ -147,9 +182,13 @@ export default function RegisterPatientPage() {
     if (!isValidMobileNumber(form.mobileNumber)) errors.mobileNumber = "Mobile number must be 10 digits.";
     if (form.emailAddress && !isValidEmail(form.emailAddress)) errors.emailAddress = "Please enter a valid email address.";
     if (!form.idNumber.trim()) errors.idNumber = "ID Number is required.";
+    if (!form.patientType) errors.patientType = "Select whether the patient is an inpatient, outpatient or other.";
     if (!form.condition) errors.condition = "Select the patient's condition.";
     if (!form.emergencyContactName.trim()) errors.emergencyContactName = "Emergency contact name is required.";
     if (!isValidMobileNumber(form.emergencyContactNumber)) errors.emergencyContactNumber = "Emergency contact mobile must be 10 digits.";
+    // The admission section can be left empty; once started, the reason and the condition are needed.
+    if ((reasonForVisit || admissionCondition || observations.trim()) && !reasonForVisit) errors.reasonForVisit = "Select the reason for visit.";
+    if ((reasonForVisit || admissionCondition || observations.trim()) && !admissionCondition) errors.admissionCondition = "Select the patient's condition at admission.";
     if (editingId === null && !consentGiven) errors.consent = "Tick the box to record the patient's consent.";
 
     setFieldErrors(errors);
@@ -176,10 +215,11 @@ export default function RegisterPatientPage() {
     patientPhotos: await uploadNewImages(patientPhotos, `patients/${patientId}/photo`),
   });
 
-  const savePatient = async (proceedToAdmission: boolean) => {
+  const savePatient = async () => {
     const patientData = validate();
     if (!patientData) return;
     const name = `${patientData.firstName} ${patientData.lastName}`;
+    const hasAdmission = !!(reasonForVisit && admissionCondition);
 
     setIsSaving(true);
     try {
@@ -189,40 +229,45 @@ export default function RegisterPatientPage() {
         setIsSaving(false);
         return;
       }
+      const admission = hasAdmission ? {
+        admissionDate: admissionDate || new Date().toISOString(),
+        referredDoctorId: referredDoctorId ? parseInt(referredDoctorId, 10) : null,
+        reasonForVisit,
+        admissionCondition,
+        initialObservationsText: observations.trim(),
+      } : {};
       let id: number;
       if (editingId !== null) {
         id = editingId;
-        await patientsRepo.update(id, { ...patientData, ...(await uploadPatientImages(id)) }, proceedToAdmission
-          ? { actionType: "Patient Details Updated & Proceeded to Admission", details: `Patient ${name} basic details updated, proceeding to admission.` }
-          : { actionType: "Patient Details Updated", details: "Patient basic details updated." });
+        await patientsRepo.update(id, {
+          ...patientData, ...admission, ...(await uploadPatientImages(id)),
+          ...(hasAdmission ? { initialObservationAttachments: await uploadNewImages(observationFiles, `patients/${id}/admission`) } : {}),
+        }, { actionType: "Patient Details Updated", details: hasAdmission ? "Patient and admission details updated." : "Patient basic details updated." });
       } else {
         const newPatient = await patientsRepo.create({
           ...patientData,
+          ...admission,
           assignedStaffIds: [],
-          admissionCondition: "",
+          admissionCondition: hasAdmission ? admissionCondition : "",
           consentGivenAt: new Date().toISOString(),
           consentVersion: CONSENT_VERSION,
           consentRecordedByStaffId: currentUser.id,
-        }, proceedToAdmission
-          ? { actionType: "Patient Registered & Proceeded to Admission", details: `Patient ${name} basic details saved, proceeding to admission.` }
-          : { actionType: "Patient Registered", details: `New patient ${name} registered.` });
+        } as Parameters<typeof patientsRepo.create>[0], { actionType: "Patient Registered", details: `New patient ${name} registered${hasAdmission ? `. Admission reason: ${reasonForVisit}` : ''}.` });
         id = newPatient.id;
         // Images are filed under the patient's ID, which only exists after the insert.
         const images = await uploadPatientImages(id);
-        if (images.idCardImages.length > 0 || images.patientPhotos.length > 0) {
-          await patientsRepo.update(id, images, { actionType: "Images Added", details: "ID card and/or patient photos saved." });
+        const files = hasAdmission ? await uploadNewImages(observationFiles, `patients/${id}/admission`) : [];
+        if (images.idCardImages.length > 0 || images.patientPhotos.length > 0 || files.length > 0) {
+          await patientsRepo.update(id, { ...images, ...(files.length ? { initialObservationAttachments: files } : {}) }, { actionType: "Images Added", details: "ID card, patient photos and/or admission attachments saved." });
         }
       }
 
       const displayId = patientDisplayId(id);
-      const verb = editingId !== null ? 'updated' : 'saved';
       toast({
         title: editingId !== null ? "Patient updated" : "Patient saved",
-        description: proceedToAdmission
-          ? `Basic details for ${patientData.firstName} (ID: ${displayId}) ${verb}. Proceeding to admission notes.`
-          : `Patient ${name} (ID: ${displayId}) ${verb}.`,
+        description: `Patient ${name} (ID: ${displayId}) ${editingId !== null ? 'updated' : 'saved'}.`,
       });
-      router.push(Number.isFinite(id) ? `/patients/${displayId}${proceedToAdmission ? '/admission' : ''}` : '/dashboard');
+      router.push(Number.isFinite(id) ? `/patients/${displayId}` : '/dashboard');
     } catch (e) {
       console.error("Failed to save patient", e);
       toast({ title: "Save error", description: e instanceof Error ? e.message : "Could not save patient data.", variant: "destructive" });
@@ -263,6 +308,19 @@ export default function RegisterPatientPage() {
 
       <Card>
         <CardContent className="grid gap-4 pt-6">
+          <div>
+            <Label>{t('Patient Type')} *</Label>
+            <RadioGroup value={form.patientType} onValueChange={value => set('patientType', value as PatientType, '')} className="mt-1 grid gap-2 sm:grid-cols-3">
+              {PATIENT_TYPES.map(type => (
+                <Label key={type.value} htmlFor={`patientType-${type.value}`}
+                  className={cn('flex cursor-pointer items-start gap-3 rounded-md border p-3 font-normal', form.patientType === type.value && 'border-primary bg-primary/5', fieldErrors.patientType && 'border-destructive')}>
+                  <RadioGroupItem value={type.value} id={`patientType-${type.value}`} className="mt-0.5 h-5 w-5" />
+                  <span><span className="block font-medium">{t(type.label)}</span><span className="block text-xs text-muted-foreground">{t(type.hint)}</span></span>
+                </Label>
+              ))}
+            </RadioGroup>
+            {errorText('patientType')}
+          </div>
           <div>
             <Label>Patient Photo(s)</Label>
             <div className="mt-1">
@@ -380,11 +438,54 @@ export default function RegisterPatientPage() {
             </div>
           )}
 
-          <Button onClick={() => savePatient(false)} disabled={isSaving} className="h-auto w-full whitespace-normal py-3 text-lg">
-            <Save className="mr-2 h-5 w-5" /> {editing ? t('Update Patient Record') : t('Save Patient Record')}
-          </Button>
-          <Button onClick={() => savePatient(true)} disabled={isSaving} className="h-auto w-full whitespace-normal bg-accent py-3 text-lg text-accent-foreground hover:bg-accent/90">
-            {editing ? t('Update & View Admission Notes') : t('Save & Add Admission Notes')} <ChevronRight className="ml-2 h-5 w-5" />
+          <Card className="bg-muted p-4">
+            <CardTitle className="mb-1 text-lg">{t('Admission Details')}</CardTitle>
+            <p className="mb-4 text-sm text-muted-foreground">{t('Optional: fill this in now, or add it later from the patient page.')}</p>
+            <div className="grid gap-5">
+              {referralsOn && (
+                <div>
+                  <Label htmlFor="referredDoctor">{t('Referring Doctor')}</Label>
+                  <div className="flex items-center gap-2">
+                    <Select onValueChange={setReferredDoctorId} value={referredDoctorId}>
+                      <SelectTrigger id="referredDoctor" className="min-w-0 flex-1"><SelectValue placeholder="Select a referring doctor" /></SelectTrigger>
+                      <SelectContent>
+                        {referringDoctors.length > 0 ? referringDoctors.map(doc => (
+                          <SelectItem key={doc.id} value={doc.id.toString()}>{doc.name} - {doc.location}</SelectItem>
+                        )) : <div className="p-2 text-center text-sm text-muted-foreground">No referring doctors found. <Link href="/referring-doctors/form" className="text-primary underline">Add one?</Link></div>}
+                      </SelectContent>
+                    </Select>
+                    <Button type="button" variant="outline" size="icon" asChild aria-label="Add new referring doctor"><Link href="/referring-doctors/form"><UserPlus className="h-4 w-4" /></Link></Button>
+                  </div>
+                </div>
+              )}
+              <div>
+                <Label htmlFor="reasonForVisit">{t('Reason for Visit')}</Label>
+                <Select onValueChange={v => { setReasonForVisit(v); setFieldErrors(prev => ({ ...prev, reasonForVisit: '' })); }} value={reasonForVisit}>
+                  <SelectTrigger id="reasonForVisit" className={cn(fieldErrors.reasonForVisit && 'border-destructive')}><SelectValue placeholder="Select reason for visit" /></SelectTrigger>
+                  <SelectContent>{REASONS_FOR_VISIT.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                </Select>
+                {errorText('reasonForVisit')}
+              </div>
+              <div>
+                <Label htmlFor="admissionCondition">{t('Patient Condition at Admission')}</Label>
+                <Select onValueChange={v => { setAdmissionCondition(v as PatientAdmissionCondition); setFieldErrors(prev => ({ ...prev, admissionCondition: '' })); }} value={admissionCondition}>
+                  <SelectTrigger id="admissionCondition" className={cn(fieldErrors.admissionCondition && 'border-destructive')}><SelectValue placeholder="Select patient condition" /></SelectTrigger>
+                  <SelectContent>{ADMISSION_CONDITIONS.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                </Select>
+                {errorText('admissionCondition')}
+              </div>
+              <div>
+                <Label htmlFor="initialObservationsText">{t('Initial Observations')}</Label>
+                <Textarea id="initialObservationsText" value={observations} onChange={e => setObservations(e.target.value)} rows={3}
+                  placeholder="Enter any initial observations, symptoms, or notes..." />
+              </div>
+              <AttachmentPicker id="initialObservationAttachment" label="Initial Observation Attachments (Optional, images are resized automatically)"
+                value={observationFiles} onChange={setObservationFiles} />
+            </div>
+          </Card>
+
+          <Button onClick={savePatient} disabled={isSaving} className="h-auto w-full whitespace-normal py-3 text-lg">
+            <Save className="mr-2 h-5 w-5" /> {isSaving ? t('Saving…') : editing ? t('Update Patient Record') : t('Save Patient Record')}
           </Button>
         </CardContent>
       </Card>
