@@ -263,4 +263,7 @@ export const STOCK: Record<string, string> = {
   'Remove line': 'లైన్ తొలగించండి',
   'Pharmacy item': 'ఫార్మసీ ఐటమ్',
   'Amount': 'మొత్తం',
+  'Patients and care': 'రోగులు మరియు సంరక్షణ',
+  'Financials': 'ఆర్థిక వివరాలు',
+  'Duty and approvals': 'డ్యూటీ మరియు ఆమోదాలు',
 };
