@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from '@/components/app-link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Save, Truck } from 'lucide-react';
+import { PlusCircle, Save, Trash2, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -13,7 +13,7 @@ import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { vendors as vendorsRepo } from '@/lib/data';
-import type { Vendor } from '@/types/vendor';
+import type { Vendor, VendorContact } from '@/types/vendor';
 
 // Both optional: empty is fine.
 const validEmail = (email: string) => !email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
@@ -28,9 +28,7 @@ export default function VendorFormPage() {
   const editId = searchParams.get('id');
 
   const [name, setName] = useState('');
-  const [contactPerson, setContactPerson] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [email, setEmail] = useState('');
+  const [contacts, setContacts] = useState<VendorContact[]>([{ name: '' }]);
   const [address, setAddress] = useState('');
   const [gstin, setGstin] = useState('');
   const [licences, setLicences] = useState('');
@@ -47,9 +45,9 @@ export default function VendorFormPage() {
         return;
       }
       setName(vendor.name);
-      setContactPerson(vendor.contactPerson || '');
-      setPhoneNumber(vendor.phoneNumber || '');
-      setEmail(vendor.email || '');
+      const saved = vendor.contacts?.length ? vendor.contacts
+        : (vendor.contactPerson || vendor.phoneNumber || vendor.email) ? [{ name: vendor.contactPerson || '', phone: vendor.phoneNumber, email: vendor.email }] : [{ name: '' }];
+      setContacts(saved);
       setAddress(vendor.address || '');
       setGstin(vendor.gstin || '');
       setLicences(vendor.drugLicenceNumbers || '');
@@ -58,8 +56,9 @@ export default function VendorFormPage() {
       .finally(() => setIsLoading(false));
   }, [editId, router, toast]);
 
-  const phoneError = validPhone(phoneNumber) ? null : 'Please enter a valid phone number.';
-  const emailError = validEmail(email) ? null : 'Please enter a valid email address.';
+  const setContact = (i: number, patch: Partial<VendorContact>) => setContacts(cs => cs.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  const phoneError = contacts.every(c => validPhone(c.phone ?? '')) ? null : 'Please enter a valid phone number.';
+  const emailError = contacts.every(c => validEmail(c.email ?? '')) ? null : 'Please enter a valid email address.';
 
   const handleSubmit = async () => {
     const problems = [!name.trim() && 'Vendor name is required.', phoneError, emailError].filter(Boolean);
@@ -67,11 +66,14 @@ export default function VendorFormPage() {
       toast({ title: 'Check the form', description: problems.join(' '), variant: 'destructive' });
       return;
     }
+    const kept = contacts.map(c => ({ name: c.name.trim(), phone: c.phone?.trim() || undefined, email: c.email?.trim() || undefined, role: c.role?.trim() || undefined }))
+      .filter(c => c.name || c.phone || c.email);
     const data: Omit<Vendor, 'id'> = {
       name: name.trim(),
-      contactPerson: contactPerson.trim() || undefined,
-      phoneNumber: phoneNumber.trim() || undefined,
-      email: email.trim() || undefined,
+      contacts: kept,
+      contactPerson: kept[0]?.name || undefined,
+      phoneNumber: kept[0]?.phone,
+      email: kept[0]?.email,
       address: address.trim() || undefined,
       gstin: gstin.trim().toUpperCase() || undefined,
       drugLicenceNumbers: licences.trim() || undefined,
@@ -102,21 +104,20 @@ export default function VendorFormPage() {
             <Label htmlFor="name">Vendor name *</Label>
             <Input id="name" value={name} onChange={e => setName(e.target.value)} placeholder="e.g., ABC Medical Supplies" />
           </div>
-          <div>
-            <Label htmlFor="contactPerson">Contact person (optional)</Label>
-            <Input id="contactPerson" value={contactPerson} onChange={e => setContactPerson(e.target.value)} placeholder="e.g., Ravi Kumar" />
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <Label htmlFor="phoneNumber">Phone number (optional)</Label>
-              <Input id="phoneNumber" type="tel" value={phoneNumber} onChange={e => setPhoneNumber(e.target.value)} placeholder="e.g., 98765 43210" aria-invalid={!!phoneError} />
-              {phoneError && <p className="mt-1 text-sm text-destructive">{phoneError}</p>}
-            </div>
-            <div>
-              <Label htmlFor="email">Email address (optional)</Label>
-              <Input id="email" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="e.g., orders@abcsupplies.in" aria-invalid={!!emailError} />
-              {emailError && <p className="mt-1 text-sm text-destructive">{emailError}</p>}
-            </div>
+          <div className="space-y-3">
+            <Label>Contact people</Label>
+            {contacts.map((c, i) => (
+              <div key={i} className="grid grid-cols-1 gap-2 rounded-md border p-3 md:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+                <Input aria-label="Contact name" placeholder="Name, e.g., Ravi Kumar" value={c.name} onChange={e => setContact(i, { name: e.target.value })} />
+                <Input aria-label="Role" placeholder="Role, e.g., Sales rep" value={c.role ?? ''} onChange={e => setContact(i, { role: e.target.value })} />
+                <Input aria-label="Phone" type="tel" placeholder="Phone" value={c.phone ?? ''} onChange={e => setContact(i, { phone: e.target.value })} aria-invalid={!validPhone(c.phone ?? '')} />
+                <Input aria-label="Email" type="email" placeholder="Email" value={c.email ?? ''} onChange={e => setContact(i, { email: e.target.value })} aria-invalid={!validEmail(c.email ?? '')} />
+                <Button type="button" variant="ghost" size="icon" aria-label="Remove contact" disabled={contacts.length === 1} onClick={() => setContacts(cs => cs.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
+              </div>
+            ))}
+            {phoneError && <p className="text-sm text-destructive">{phoneError}</p>}
+            {emailError && <p className="text-sm text-destructive">{emailError}</p>}
+            <Button type="button" variant="outline" size="sm" onClick={() => setContacts(cs => [...cs, { name: '' }])}><PlusCircle className="mr-2 h-4 w-4" /> Add another contact</Button>
           </div>
           <div>
             <Label htmlFor="address">Address (optional)</Label>

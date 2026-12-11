@@ -269,7 +269,9 @@ create table if not exists public.vendors (
 -- Printed on every invoice a supplier sends.
 alter table public.vendors
   add column if not exists gstin                text default '',
-  add column if not exists drug_licence_numbers text default '';
+  add column if not exists drug_licence_numbers text default '',
+  -- Several contacts per supplier: [{name, phone, email, role}]. The first also fills the single contact fields above.
+  add column if not exists contacts             jsonb not null default '[]'::jsonb;
 
 create sequence if not exists public.treatment_templates_seq;
 create table if not exists public.treatment_templates (
