@@ -74,7 +74,7 @@ export default function VendorsPage() {
                 {[...vendors].sort((a, b) => a.name.localeCompare(b.name)).map(vendor => (
                   <TableRow key={vendor.id}>
                     <TableCell className="font-medium">{vendor.name}</TableCell>
-                    <TableCell className="hidden sm:table-cell">{vendor.contactPerson || '—'}</TableCell>
+                    <TableCell className="hidden sm:table-cell">{vendor.contacts?.length ? vendor.contacts.map(c => c.name).filter(Boolean).join(', ') || '—' : vendor.contactPerson || '—'}</TableCell>
                     <TableCell className="hidden md:table-cell">{vendor.phoneNumber || '—'}</TableCell>
                     <TableCell className="hidden lg:table-cell">{vendor.email || '—'}</TableCell>
                     <TableCell className="text-right">

@@ -15,7 +15,7 @@ import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { scanVendorInvoice, type ScannedInvoice } from '@/ai/actions';
 import { medications as medicationsRepo, vendorBills, vendors as vendorsRepo } from '@/lib/data';
-import { formatExpiry, invoiceTotals, parseExpiry } from '@/lib/batches';
+import { formatExpiry, invoiceTotals, lineAmount, parseExpiry } from '@/lib/batches';
 import { formatINR } from '@/lib/format';
 import type { Medication } from '@/types/medication';
 import type { Vendor } from '@/types/vendor';
@@ -43,8 +43,6 @@ function matchMedicine(name: string, meds: Medication[]): string {
   }
   return bestScore >= 1 ? best : '';
 }
-
-const FIELD = 'h-9 min-w-[5rem]';
 
 // Record a supplier invoice (or open one). Scanning a photo fills a draft; check it before saving.
 export default function VendorBillFormPage() {
@@ -80,6 +78,11 @@ export default function VendorBillFormPage() {
   }, [viewId, toast, t]);
 
   const totals = useMemo(() => invoiceTotals(lines.map(l => ({ quantity: n(l.quantity), purchaseRate: n(l.purchaseRate), discountPercent: n(l.discountPercent), gstPercent: n(l.gstPercent) })), n(discount)), [lines, discount]);
+  const selectedVendor = vendorList.find(v => v.id === vendorId);
+  const pickVendor = (id: string) => {
+    const v = vendorList.find(x => x.id === id);
+    setVendorId(id); setVendorName(v?.name ?? ''); setGstin(v?.gstin ?? ''); setLicences(v?.drugLicenceNumbers ?? '');
+  };
   const setLine = (key: number, patch: Partial<Line>) => setLines(ls => ls.map(l => (l.key === key ? { ...l, ...patch } : l)));
 
   const applyScan = (scan: ScannedInvoice) => {
@@ -172,11 +175,22 @@ export default function VendorBillFormPage() {
       <Card>
         <CardHeader><CardTitle className="text-base">{t('Invoice')}</CardTitle></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-3">
-          <div><Label>{t('Vendor')} *</Label>
-            <Input list="vendor-names" value={vendorName} onChange={e => { setVendorName(e.target.value); const v = vendorList.find(x => x.name === e.target.value); setVendorId(v?.id ?? ''); if (v) { setGstin(v.gstin ?? ''); setLicences(v.drugLicenceNumbers ?? ''); } }} />
-            <datalist id="vendor-names">{vendorList.map(v => <option key={v.id} value={v.name} />)}</datalist></div>
-          <div><Label>GSTIN</Label><Input value={gstin} onChange={e => setGstin(e.target.value)} /></div>
-          <div><Label>{t('Drug licence numbers')}</Label><Input value={licences} onChange={e => setLicences(e.target.value)} /></div>
+          <div className="md:col-span-3">
+            <Label>{t('Vendor')} *</Label>
+            <select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={vendorId} onChange={e => pickVendor(e.target.value)}>
+              <option value="">{vendorName && !vendorId ? `${vendorName} (${t('not in Vendors')})` : t('Choose a vendor…')}</option>
+              {vendorList.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+            {vendorName && !vendorId && <p className="mt-1 text-xs text-amber-600">{t('This vendor is not in your Vendors list yet.')} <Link className="underline" href="/vendors/form">{t('Add Vendor')}</Link></p>}
+            {selectedVendor && (
+              <div className="mt-2 grid gap-1 rounded-md bg-muted/50 p-3 text-sm md:grid-cols-2">
+                <p><span className="text-muted-foreground">GSTIN: </span>{selectedVendor.gstin || '—'}</p>
+                <p><span className="text-muted-foreground">{t('Drug licence numbers')}: </span>{selectedVendor.drugLicenceNumbers || '—'}</p>
+                {selectedVendor.address && <p className="md:col-span-2"><span className="text-muted-foreground">{t('Address')}: </span>{selectedVendor.address}</p>}
+                <p className="md:col-span-2"><span className="text-muted-foreground">{t('Contacts')}: </span>{(selectedVendor.contacts?.length ? selectedVendor.contacts : [{ name: selectedVendor.contactPerson ?? '', phone: selectedVendor.phoneNumber }]).filter(c => c.name || c.phone).map(c => [c.name, c.role && `(${c.role})`, c.phone].filter(Boolean).join(' ')).join(' · ') || '—'}</p>
+                <p className="md:col-span-2 text-xs text-muted-foreground">{t('Taken from the vendor page.')} <Link className="underline" href={`/vendors/form?id=${selectedVendor.id}`}>{t('Edit vendor')}</Link></p>
+              </div>)}
+          </div>
           <div><Label>{t('Invoice no.')} *</Label><Input value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} /></div>
           <div><Label>{t('Invoice date')}</Label><Input type="date" value={invoiceDate} onChange={e => setInvoiceDate(e.target.value)} /></div>
           <div><Label>{t('Type')}</Label>
@@ -187,18 +201,29 @@ export default function VendorBillFormPage() {
       <Card>
         <CardHeader><CardTitle className="text-base">{t('Medicines (each line is a batch)')}</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-muted-foreground">{['Pharmacy item *', 'Printed name', 'HSN', 'Pack', 'Manufacturer', 'Batch *', 'Expiry *', 'Qty *', 'Free', 'MRP', 'Rate', 'Disc %', 'GST %', ''].map(h => <th key={h} className="px-1 py-2 font-medium">{t(h)}</th>)}</tr></thead>
-            <tbody>{lines.map(l => (
-              <tr key={l.key} className="align-top">
-                <td className="px-1 py-1"><select className={`${FIELD} min-w-[11rem] rounded-md border bg-background px-2 text-sm`} value={l.medicationId} onChange={e => setLine(l.key, { medicationId: e.target.value })}>
-                  <option value="">{t('Choose…')}</option>{meds.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></td>
-                {(['productName', 'hsnCode', 'pack', 'manufacturer', 'batchNo', 'expiry', 'quantity', 'freeQuantity', 'mrp', 'purchaseRate', 'discountPercent', 'gstPercent'] as const).map(f => (
-                  <td key={f} className="px-1 py-1"><Input className={`${FIELD} ${f === 'productName' || f === 'manufacturer' ? 'min-w-[9rem]' : ''}`} inputMode={['quantity', 'freeQuantity', 'mrp', 'purchaseRate', 'discountPercent', 'gstPercent'].includes(f) ? 'decimal' : undefined}
-                    placeholder={f === 'expiry' ? '08/27' : undefined} value={l[f]} onChange={e => setLine(l.key, { [f]: e.target.value })} /></td>))}
-                <td className="px-1 py-1"><Button type="button" variant="ghost" size="icon" disabled={lines.length === 1} onClick={() => setLines(ls => ls.filter(x => x.key !== l.key))}><Trash2 className="h-4 w-4" /></Button></td>
-              </tr>))}</tbody>
-          </table>
+          <div className="space-y-4">
+            {lines.map((l, i) => {
+              const field = (f: keyof Line, label: string, extra?: { placeholder?: string; decimal?: boolean; required?: boolean }) => (
+                <div><Label className="text-xs">{t(label)}{extra?.required ? ' *' : ''}</Label>
+                  <Input className="h-9" inputMode={extra?.decimal ? 'decimal' : undefined} placeholder={extra?.placeholder} value={l[f] as string} onChange={e => setLine(l.key, { [f]: e.target.value })} /></div>);
+              return (
+                <div key={l.key} className="rounded-lg border p-4">
+                  <div className="mb-3 flex items-center justify-between"><p className="text-sm font-semibold">{t('Line')} {i + 1}</p>
+                    <Button type="button" variant="ghost" size="icon" aria-label={t('Remove line')} disabled={lines.length === 1} onClick={() => setLines(ls => ls.filter(x => x.key !== l.key))}><Trash2 className="h-4 w-4" /></Button></div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="sm:col-span-2"><Label className="text-xs">{t('Pharmacy item')} *</Label>
+                      <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={l.medicationId} onChange={e => setLine(l.key, { medicationId: e.target.value })}>
+                        <option value="">{t('Choose…')}</option>{meds.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
+                    <div className="sm:col-span-2">{field('productName', 'Printed name')}</div>
+                    {field('manufacturer', 'Manufacturer')}{field('hsnCode', 'HSN')}{field('pack', 'Pack')}{field('mrp', 'MRP', { decimal: true })}
+                    {field('batchNo', 'Batch', { required: true })}{field('expiry', 'Expiry', { placeholder: '08/27', required: true })}
+                    {field('quantity', 'Qty', { decimal: true, required: true })}{field('freeQuantity', 'Free', { decimal: true })}
+                    {field('purchaseRate', 'Rate', { decimal: true })}{field('discountPercent', 'Disc %', { decimal: true })}{field('gstPercent', 'GST %', { decimal: true })}
+                    <div><Label className="text-xs">{t('Amount')}</Label><p className="flex h-9 items-center text-sm font-medium">{formatINR(lineAmount({ quantity: n(l.quantity), purchaseRate: n(l.purchaseRate), discountPercent: n(l.discountPercent) }))}</p></div>
+                  </div>
+                </div>);
+            })}
+          </div>
           <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => setLines(ls => [...ls, blankLine(Math.max(...ls.map(x => x.key)) + 1)])}><PlusCircle className="mr-2 h-4 w-4" />{t('Add line')}</Button>
           <p className="mt-2 text-xs text-muted-foreground">{t('Quantities are in the pharmacy item\'s own unit (the unit its price is for).')}</p>
         </CardContent>

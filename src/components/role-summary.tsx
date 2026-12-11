@@ -44,15 +44,18 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
   const t = useT();
   const { isOn } = useFeatures();
   const clinical = user.role === 'Doctor' || user.role === 'Nurse';
-  const tiles: React.ReactNode[] = [];
+  // Three sections, in this order: patients and clinical work; financials; duty and approvals.
+  const care: React.ReactNode[] = [];
+  const money: React.ReactNode[] = [];
+  const admin: React.ReactNode[] = [];
   const { patients, duty } = summary;
 
   if (clinical) {
-    tiles.push(<Tile key="mine" icon={Stethoscope} title={t('My patients')} value={String(patients.mine)}
+    care.push(<Tile key="mine" icon={Stethoscope} title={t('My patients')} value={String(patients.mine)}
       detail={patients.myCritical ? t('{n} critical', { n: patients.myCritical }) : t('None critical')}
       tone={patients.myCritical ? 'warn' : undefined} onClick={onShowMine} />);
   }
-  tiles.push(<Tile key="care" icon={Users} title={t('Patients in care')} value={String(patients.inCare)}
+  care.push(<Tile key="care" icon={Users} title={t('Patients in care')} value={String(patients.inCare)}
     detail={[t('{n} critical', { n: patients.critical }), t('{n} admitted today', { n: patients.newToday })].join(' · ')} />);
 
   if (isOn('duty')) {
@@ -62,7 +65,7 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
       ? t('Next shift: {type} {start}–{end}', { type: t(next.type), start: next.start, end: next.end })
         + (next.date !== format(new Date(), 'yyyy-MM-dd') ? ` (${format(parseISO(next.date), 'd MMM')})` : '')
       : t('No shift planned');
-    tiles.push(<Tile key="duty" icon={CalendarClock} title={t('My duty')} href="/duty"
+    admin.push(<Tile key="duty" icon={CalendarClock} title={t('My duty')} href="/duty"
       value={since ? t('On duty since {time}', { time: since }) : t('Not clocked in')}
       detail={user.role === 'Super Admin' || user.role === 'Admin' ? `${t('{n} staff on duty now', { n: duty.onDutyNow })} · ${nextText}` : nextText} />);
   }
@@ -71,31 +74,31 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
     const l = summary.lab;
     const technician = user.role === 'Lab Technician';
     // A technician's main work, so it comes first for them.
-    tiles[technician ? 'unshift' : 'push'](<Tile key="lab" icon={Microscope} title={t('Lab requests')} href="/lab" tone={l.urgent ? 'warn' : undefined}
+    care.push(<Tile key="lab" icon={Microscope} title={t('Lab requests')} href="/lab" tone={l.urgent ? 'warn' : undefined}
       value={technician ? t('{n} assigned to me', { n: l.mine }) : t('{n} waiting', { n: l.waiting })}
       detail={[technician && t('{n} waiting in queue', { n: l.waiting }), l.urgent && t('{n} urgent', { n: l.urgent })].filter(Boolean).join(' · ') || undefined} />);
   }
   if (summary.approvals && isOn('billing')) {
     const waiting = summary.approvals.pending;
     // The Super Admin's own first job: discounts waiting for a decision.
-    tiles.unshift(<Tile key="approvals" icon={ShieldCheck} title={t('Discounts to approve')} href="/approvals" tone={waiting ? 'warn' : undefined}
+    admin.unshift(<Tile key="approvals" icon={ShieldCheck} title={t('Discounts to approve')} href="/approvals" tone={waiting ? 'warn' : undefined}
       value={waiting ? t('{n} waiting', { n: waiting }) : t('None waiting')} />);
   }
   if (summary.pharmacy && isOn('pharmacyOrders')) {
     const p = summary.pharmacy;
     const pharmacist = user.role === 'Pharmacist';
-    tiles[pharmacist ? 'unshift' : 'push'](<Tile key="pharmacy" icon={ClipboardList} title={t('Pharmacy orders')} href="/pharmacy-orders"
+    care.push(<Tile key="pharmacy" icon={ClipboardList} title={t('Pharmacy orders')} href="/pharmacy-orders"
       tone={p.waiting ? 'warn' : undefined} value={t('{n} waiting', { n: p.waiting })}
       detail={t('{n} dispensed today', { n: p.dispensedToday })} />);
   }
   if (summary.billing && isOn('billing')) {
     const b = summary.billing;
-    tiles.push(<Tile key="bills" icon={Receipt} title={t('Bills today')} href="/billing" value={rupees(b.todayAmount)}
+    money.push(<Tile key="bills" icon={Receipt} title={t('Bills today')} href="/billing" value={rupees(b.todayAmount)}
       detail={`${t('{n} bills', { n: b.todayCount })} · ${t('Unpaid: {amount} ({n})', { amount: rupees(b.unpaidAmount), n: b.unpaidCount })}`} />);
   }
   if (summary.money && isOn('financialDashboard')) {
     const m = summary.money;
-    tiles.push(<Tile key="money" icon={IndianRupee} title={t('Collected today')} href="/financial-dashboard" value={rupees(m.collectedToday)}
+    money.push(<Tile key="money" icon={IndianRupee} title={t('Collected today')} href="/financial-dashboard" value={rupees(m.collectedToday)}
       detail={`${t('Paid out today: {amount}', { amount: rupees(m.paidOutToday) })} · ${t('This month: in {in}, out {out}', { in: rupees(m.collectedMonth), out: rupees(m.paidOutMonth) })}`} />);
   }
   if (summary.feesOwed && (isOn('doctorFees') || isOn('referralFees'))) {
@@ -105,19 +108,29 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
       isOn('referralFees') && t('Referrals: {amount} ({n})', { amount: rupees(f.referralAmount), n: f.referralCases }),
     ].filter(Boolean) as string[];
     const total = (isOn('doctorFees') ? f.doctorAmount : 0) + (isOn('referralFees') ? f.referralAmount : 0);
-    tiles.push(<Tile key="fees" icon={HandCoins} title={t('Fees to pay')} href="/payments/form" value={rupees(total)} detail={parts.join(' · ')} />);
+    money.push(<Tile key="fees" icon={HandCoins} title={t('Fees to pay')} href="/payments/form" value={rupees(total)} detail={parts.join(' · ')} />);
   }
   if (summary.myFees && isOn('doctorFees') && summary.myFees.pendingCases > 0) {
-    tiles.push(<Tile key="myfees" icon={HandCoins} title={t('My fees pending')} value={rupees(summary.myFees.pendingAmount)}
+    money.push(<Tile key="myfees" icon={HandCoins} title={t('My fees pending')} value={rupees(summary.myFees.pendingAmount)}
       detail={t('{n} cases', { n: summary.myFees.pendingCases })} />);
   }
   if (summary.stock && isOn('inventory')) {
     const s = summary.stock;
     const need = s.low + s.outOfStock;
-    tiles.push(<Tile key="stock" icon={need ? AlertTriangle : Boxes} title={t('Stock')} href="/inventory" tone={need ? 'warn' : undefined}
+    care.push(<Tile key="stock" icon={need ? AlertTriangle : Boxes} title={t('Stock')} href="/inventory" tone={need ? 'warn' : undefined}
       value={need ? t('{n} need refill', { n: need }) : t('All stocked')}
       detail={need ? t('{out} out of stock · {low} low', { out: s.outOfStock, low: s.low }) : undefined} />);
   }
 
-  return <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{tiles}</div>;
+  const sections: Array<[string, React.ReactNode[]]> = [[t('Patients and care'), care], [t('Financials'), money], [t('Duty and approvals'), admin]];
+  return (
+    <div className="space-y-5">
+      {sections.filter(([, items]) => items.length > 0).map(([title, items]) => (
+        <section key={title} aria-label={title}>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">{title}</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{items}</div>
+        </section>
+      ))}
+    </div>
+  );
 }
