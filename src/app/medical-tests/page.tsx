@@ -82,13 +82,13 @@ export default function MedicalTestsPage() {
             columns={[
               { name: 'Name', required: true },
               { name: 'Category', required: true, hint: 'e.g. Blood Work, Imaging' },
-              { name: 'ServiceType', hint: 'Lab Test, Radiology or Procedure; empty = Lab Test' },
+              { name: 'ServiceType', hint: 'Lab Test, Radiology, Procedure or Room (bed / ICU charge, per day); empty = Lab Test' },
               { name: 'Description' },
               { name: 'CostPrice', hint: 'usually empty: only for tests we send out' },
               { name: 'ListPrice', hint: 'what we quote, e.g. 1200' },
               { name: 'SellingPrice', hint: 'what we charge after the discount (not above ListPrice); empty = ListPrice' },
             ]}
-            example={'Name,Category,ServiceType,Description,CostPrice,ListPrice,SellingPrice\nComplete Blood Count (CBC),Blood Work,Lab Test,Standard panel of blood tests,,1200,1100\nChest X-Ray,Imaging,Radiology,PA view,,600,600\nAngiography,Cardiology,Procedure,Diagnostic angiogram,,18000,17000'} />
+            example={'Name,Category,ServiceType,Description,CostPrice,ListPrice,SellingPrice\nComplete Blood Count (CBC),Blood Work,Lab Test,Standard panel of blood tests,,1200,1100\nChest X-Ray,Imaging,Radiology,PA view,,600,600\nAngiography,Cardiology,Procedure,Diagnostic angiogram,,18000,17000\nICU Bed,Room Charges,Room,Per day,,6000,6000'} />
           <Button asChild><Link href="/medical-tests/form"><PlusCircle className="mr-2 h-4 w-4" /> {t('Add Test')}</Link></Button>
         </>} />
 
