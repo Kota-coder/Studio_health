@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { format, parseISO } from 'date-fns';
 import { DateField, parseDMY } from '@/components/date-field';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { ImageAttachments } from '@/components/registration/image-attachments';
@@ -134,10 +135,11 @@ export default function RegisterPatientPage() {
           setForm(prev => ({
             ...prev, firstName: first ?? '', lastName: rest.join(' '), mobileNumber: visit.mobileNumber ?? '',
             gender: GENDER_OPTIONS.includes(visit.gender ?? '') ? visit.gender! : prev.gender,
+            dateOfBirth: visit.dateOfBirth ? format(parseISO(visit.dateOfBirth), 'dd/MM/yyyy') : prev.dateOfBirth,
             patientType: 'Outpatient',
           }));
           setReasonForVisit(visit.notes ?? '');
-          toast({ title: 'Details filled in from the quick visit', description: `Add the date of birth and ID, then save.${visit.age != null ? ` (Age was ${visit.age}.)` : ''}` });
+          toast({ title: 'Details filled in from the quick visit', description: visit.dateOfBirth ? 'Add the ID, then save.' : `Add the date of birth and ID, then save.${visit.age != null ? ` (Age was ${visit.age}.)` : ''}` });
         }).catch(() => {}).finally(() => setIsLoading(false));
         return;
       }

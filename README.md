@@ -359,6 +359,16 @@ can add more for the need of the hour (respiratory rate, waist, peak flow, a rap
 normal range; readings outside the range are flagged. Switch one off when it is not needed. The name and unit are kept
 on each visit, so renaming a vital later does not change old visits.
 
+**Templates.** A template is a named set of vitals for one kind of check-up ("Cardiac camp", "Diabetes screening",
+"General OPD"). Make them under Setup → Vitals → Templates by ticking the vitals each one asks for. On the Quick Visit
+form, the Vitals box has a Template picker at its top; only that template's vitals are shown (a reading already typed
+stays visible). A camp can have a default template (Camps → edit), which the form starts with for that camp; otherwise
+it starts with the one used last on that device. With no templates, every vital is shown. The visit remembers its template.
+
+**Date of birth.** The Quick Visit form takes a date of birth and works out the age on the day of the visit (months for
+a baby under one). If the date of birth is not known, leave it empty and type the age. "Admit later" carries the date of
+birth over to the registration form.
+
 ### Insurance and Aarogyasri (admitted patients)
 
 For inpatients, the registration form has an **Insurance / Aarogyasri** section (scheme, insurer or TPA, policy or

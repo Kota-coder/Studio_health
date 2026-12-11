@@ -14,6 +14,7 @@ export interface Camp {
   place?: string;
   notes?: string;
   active: boolean;
+  vitalTemplateId?: string | null; // the vitals this camp asks for by default
 }
 
 export interface QuickVisitTest {
@@ -29,7 +30,8 @@ export interface QuickVisit {
   visitType: VisitType;
   visitDate: string; // yyyy-MM-dd
   name: string;
-  age?: number | null;
+  dateOfBirth?: string | null; // yyyy-MM-dd; age is worked out from it
+  age?: number | null; // age on the visit date (typed only when the date of birth is not known)
   gender?: string;
   mobileNumber?: string;
   bpSystolic?: number | null;
@@ -52,7 +54,8 @@ export interface QuickVisit {
   contactConsent: boolean; // agreed to be called about follow-up and offers
   consentGivenAt?: string | null;
   attachments: string[];
-  customVitals?: CustomVital[]; // extra vitals set up by the Admin (see VitalType) // ECG strips and reports
+  customVitals?: CustomVital[]; // extra vitals set up by the Admin (see VitalType)
+  vitalTemplateId?: string | null; // the template the visit was recorded with
   fee: number; // 0 for most camp visits
   feePaid: boolean;
   convertedPatientId?: number | null; // the patient record this visit is linked to
@@ -75,3 +78,19 @@ export interface VitalType {
 
 // One such reading on a visit. The name and unit are kept as they were that day.
 export interface CustomVital { id: string; name: string; unit: string; value: number }
+
+// The fixed vitals a template can include; the extra ones are VitalTypes, referred to by id.
+export const FIXED_VITALS: Array<{ key: string; label: string }> = [
+  { key: 'bp', label: 'Blood pressure' }, { key: 'pulse', label: 'Pulse' }, { key: 'temperature', label: 'Temperature' },
+  { key: 'spo2', label: 'SpO₂' }, { key: 'weight', label: 'Weight' }, { key: 'height', label: 'Height' }, { key: 'sugar', label: 'Blood sugar' },
+];
+
+// A named set of vitals to record: "Cardiac camp", "Diabetes screening", "General OPD" (Setup → Vitals).
+export interface VitalTemplate {
+  id: string;
+  name: string;
+  vitals: string[]; // FIXED_VITALS keys and VitalType ids
+  active: boolean;
+  sortOrder: number;
+  createdAt: string;
+}

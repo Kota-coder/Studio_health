@@ -2863,6 +2863,52 @@ create policy vital_types_delete on public.vital_types for delete to authenticat
   using ((select public.has_role(array['Super Admin', 'Admin'])));
 
 -- -----------------------------------------------------------------------------
+-- Vital templates: which vitals a visit asks for, and the date of birth
+-- -----------------------------------------------------------------------------
+-- A template is a named list of vitals ("Cardiac camp", "Diabetes screening", "General OPD").
+-- vitals holds the fixed ones by key (bp, pulse, temperature, spo2, weight, height, sugar) and the
+-- extra ones by their vital_types id. A camp can have a default template; a visit remembers which
+-- one it was recorded with. The template id on a visit is not a foreign key on purpose: visits saved
+-- on a phone without internet are sent later and must not fail if the template was deleted meanwhile.
+create sequence if not exists public.vital_templates_seq;
+create table if not exists public.vital_templates (
+  id          text primary key default 'vtpl_' || nextval('public.vital_templates_seq'),
+  name        text not null,
+  vitals      text[] not null default '{}',
+  active      boolean not null default true,
+  sort_order  integer not null default 0,
+  created_at  timestamptz not null default now(),
+  constraint vital_templates_name_check check (length(trim(name)) > 0)
+);
+do $$ begin
+  create unique index if not exists vital_templates_name_idx on public.vital_templates (lower(trim(name)));
+exception when unique_violation then
+  raise notice 'vital_templates_name_idx skipped: duplicate template names exist; remove them and run again.';
+end $$;
+alter table public.camps add column if not exists vital_template_id text references public.vital_templates (id) on delete set null;
+alter table public.quick_visits add column if not exists vital_template_id text;
+
+-- The date of birth, so the age is worked out instead of typed (age stays for people who do not know it).
+alter table public.quick_visits add column if not exists date_of_birth date;
+alter table public.quick_visits drop constraint if exists quick_visits_dob_check;
+alter table public.quick_visits add constraint quick_visits_dob_check
+  check (date_of_birth is null or (date_of_birth >= date '1900-01-01' and date_of_birth <= visit_date));
+
+alter table public.vital_templates enable row level security;
+drop policy if exists vital_templates_select on public.vital_templates;
+drop policy if exists vital_templates_insert on public.vital_templates;
+drop policy if exists vital_templates_update on public.vital_templates;
+drop policy if exists vital_templates_delete on public.vital_templates;
+create policy vital_templates_select on public.vital_templates for select to authenticated
+  using ((select public.is_active_staff()));
+create policy vital_templates_insert on public.vital_templates for insert to authenticated
+  with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_templates_update on public.vital_templates for update to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin']))) with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_templates_delete on public.vital_templates for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
 -- Speed for the everyday screens
 -- -----------------------------------------------------------------------------
 -- Quick visits are read newest first, usually for a date range: one index serves the order and the range.
