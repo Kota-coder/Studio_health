@@ -27,7 +27,8 @@ import { patients as patientsRepo, referringDoctors as referringDoctorsRepo, typ
 import { formatDate, patientDisplayId } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
 import { cn } from '@/lib/utils';
-import type { PatientAdmissionCondition, PatientCondition } from '@/types/patient';
+import type { PatientAdmissionCondition, PatientCondition, PatientType } from '@/types/patient';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import type { ReferringDoctor } from '@/types/referringDoctor';
 
 const ExtractButton = ({ onClick, disabled }: { onClick?: () => void; disabled?: boolean }) => (
@@ -59,12 +60,17 @@ const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 const isValidMobileNumber = (number: string) => /^[0-9]{10}$/.test(number);
 
 type FormFields = Pick<PatientFields, 'firstName' | 'lastName' | 'gender' | 'dateOfBirth' | 'mobileNumber' | 'emailAddress' | 'address'
-  | 'idCardType' | 'idNumber' | 'emergencyContactName' | 'emergencyContactNumber'> & { condition: PatientCondition; idCardType: string };
+  | 'idCardType' | 'idNumber' | 'emergencyContactName' | 'emergencyContactNumber'> & { condition: PatientCondition; idCardType: string; patientType: PatientType | '' };
 
 const EMPTY_FORM: FormFields = {
   firstName: '', lastName: '', gender: '', dateOfBirth: '', mobileNumber: '', emailAddress: '', address: '',
-  idCardType: '', idNumber: '', emergencyContactName: '', emergencyContactNumber: '', condition: 'Unassigned',
+  idCardType: '', idNumber: '', emergencyContactName: '', emergencyContactNumber: '', condition: 'Unassigned', patientType: 'Outpatient',
 };
+const PATIENT_TYPES: Array<{ value: PatientType; label: string; hint: string }> = [
+  { value: 'Outpatient', label: 'Outpatient (OP)', hint: 'Visits and goes home the same day' },
+  { value: 'Inpatient', label: 'Inpatient (IP)', hint: 'Admitted to a bed or ICU' },
+  { value: 'Other', label: 'Other', hint: 'Emergency, day care, check-up or anything else' },
+];
 
 // Registers a patient, or edits one with ?editPatientId=7. Records DPDP consent for new
 // patients; Aadhaar card images are never stored and only the last 4 digits are kept.
@@ -131,6 +137,7 @@ export default function RegisterPatientPage() {
         emergencyContactName: patient.emergencyContactName,
         emergencyContactNumber: patient.emergencyContactNumber,
         condition: patient.condition || 'Unassigned',
+        patientType: patient.patientType || '',
       });
       setIdCardImages(patient.idCardImages || []);
       setPatientPhotos(patient.patientPhotos || []);
@@ -175,6 +182,7 @@ export default function RegisterPatientPage() {
     if (!isValidMobileNumber(form.mobileNumber)) errors.mobileNumber = "Mobile number must be 10 digits.";
     if (form.emailAddress && !isValidEmail(form.emailAddress)) errors.emailAddress = "Please enter a valid email address.";
     if (!form.idNumber.trim()) errors.idNumber = "ID Number is required.";
+    if (!form.patientType) errors.patientType = "Select whether the patient is an inpatient, outpatient or other.";
     if (!form.condition) errors.condition = "Select the patient's condition.";
     if (!form.emergencyContactName.trim()) errors.emergencyContactName = "Emergency contact name is required.";
     if (!isValidMobileNumber(form.emergencyContactNumber)) errors.emergencyContactNumber = "Emergency contact mobile must be 10 digits.";
@@ -300,6 +308,19 @@ export default function RegisterPatientPage() {
 
       <Card>
         <CardContent className="grid gap-4 pt-6">
+          <div>
+            <Label>{t('Patient Type')} *</Label>
+            <RadioGroup value={form.patientType} onValueChange={value => set('patientType', value as PatientType, '')} className="mt-1 grid gap-2 sm:grid-cols-3">
+              {PATIENT_TYPES.map(type => (
+                <Label key={type.value} htmlFor={`patientType-${type.value}`}
+                  className={cn('flex cursor-pointer items-start gap-3 rounded-md border p-3 font-normal', form.patientType === type.value && 'border-primary bg-primary/5', fieldErrors.patientType && 'border-destructive')}>
+                  <RadioGroupItem value={type.value} id={`patientType-${type.value}`} className="mt-0.5 h-5 w-5" />
+                  <span><span className="block font-medium">{t(type.label)}</span><span className="block text-xs text-muted-foreground">{t(type.hint)}</span></span>
+                </Label>
+              ))}
+            </RadioGroup>
+            {errorText('patientType')}
+          </div>
           <div>
             <Label>Patient Photo(s)</Label>
             <div className="mt-1">

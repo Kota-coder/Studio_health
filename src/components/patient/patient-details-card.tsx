@@ -45,6 +45,7 @@ export function PatientDetailsCard({ patient, referredBy }: { patient: Patient; 
       <CardContent className="space-y-3">
         <div className="flex gap-4">
           <div className="grid min-w-0 flex-1 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+            <Detail label="Patient Type" value={patient.patientType || 'Not recorded'} icon={Users} />
             <Detail label="Gender" value={patient.gender} icon={Users} />
             <Detail label="Date of Birth" value={patient.dateOfBirth && date(patient.dateOfBirth)} icon={CalendarDays} />
             <Detail label="Reason for Visit" value={patient.reasonForVisit || 'N/A'} icon={FileText} />

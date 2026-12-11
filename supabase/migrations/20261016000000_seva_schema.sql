@@ -767,6 +767,7 @@ create sequence if not exists public.billing_code_rad_seq;
 create sequence if not exists public.billing_code_bed_seq;
 create sequence if not exists public.billing_code_trt_seq;
 -- Medical history, kept on the patient and shown at the top of the patient page.
+alter table public.patients add column if not exists patient_type         text;
 alter table public.patients add column if not exists allergies           text;
 alter table public.patients add column if not exists chronic_conditions  text;
 alter table public.patients add column if not exists past_history        text;
@@ -854,6 +855,9 @@ alter table public.materials   add column if not exists reorder_level numeric(12
 -- Constraints (named, so they can be re-applied)
 -- -----------------------------------------------------------------------------
 
+alter table public.patients drop constraint if exists patients_patient_type_check;
+alter table public.patients add constraint patients_patient_type_check
+  check (patient_type is null or patient_type in ('Inpatient', 'Outpatient', 'Other'));
 alter table public.patients drop constraint if exists patients_doctor_fee_status_check;
 alter table public.patients add constraint patients_doctor_fee_status_check
   check (doctor_fee_status in ('Pending', 'Paid'));

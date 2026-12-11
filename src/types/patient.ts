@@ -2,6 +2,7 @@ import type { TestParameter } from '@/types/medicalTestCatalogItem';
 
 export type DoctorFeeStatus = "Pending" | "Paid";
 export type PatientCondition = "Critical" | "Medium" | "Low" | "Discharged" | "Unassigned";
+export type PatientType = "Inpatient" | "Outpatient" | "Other";
 export type PatientAdmissionCondition = "Stable" | "Guarded" | "Serious" | "Critical" | "Undetermined" | "";
 
 export interface AuditLogEntry {
@@ -79,6 +80,7 @@ export interface Patient {
   emergencyContactName: string;
   emergencyContactNumber: string;
   idCardType?: string;
+  patientType?: PatientType | ''; // empty on patients registered before this was asked
   // Storage paths in the patient-files bucket. Aadhaar card images are never stored.
   idCardImages?: string[];
   patientPhotos?: string[];
