@@ -18,7 +18,7 @@ import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
 import { PatientMatchList } from '@/components/quick-visit-link';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { camps as campsRepo, patients as patientsRepo, quickVisits as visitsRepo, testCatalog, type PatientMatch } from '@/lib/data';
+import { camps as campsRepo, patients as patientsRepo, quickVisits as visitsRepo, testCatalog, vitalTypes as vitalsRepo, type PatientMatch } from '@/lib/data';
 import { formatINR, patientDisplayId } from '@/lib/format';
 import { enqueue, offlineSupported } from '@/lib/offline/queue';
 import { isNetworkError, loadRefData, saveRefData } from '@/lib/offline/refdata';
@@ -26,7 +26,7 @@ import { sellingPriceOf } from '@/lib/pricing';
 import { uploadNewImages } from '@/lib/storage';
 import { bmi, isCardiacTest, vitalFlags } from '@/lib/vitals';
 import { cn } from '@/lib/utils';
-import { ECG_RESULTS, LEAD_STATUSES, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
+import { ECG_RESULTS, LEAD_STATUSES, type CustomVital, type VitalType, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
@@ -71,6 +71,9 @@ export default function QuickVisitFormPage() {
   const [feePaid, setFeePaid] = useState(false);
   const [camps, setCamps] = useState<Camp[]>([]);
   const [catalog, setCatalog] = useState<MedicalTestCatalogItem[]>([]);
+  // The extra vitals set up by the Admin (Setup → Vitals), and the readings typed for them.
+  const [vitalList, setVitalList] = useState<VitalType[]>([]);
+  const [extra, setExtra] = useState<Record<string, string>>({});
   const [existing, setExisting] = useState<QuickVisit | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -86,19 +89,20 @@ export default function QuickVisitFormPage() {
     const load = async () => {
       // No connection: don't wait for the database client to give up, use what was saved.
       const offlineData = !editId && !navigator.onLine ? loadRefData() : null;
-      if (offlineData) return [offlineData.camps, offlineData.tests, null] as const;
+      if (offlineData) return [offlineData.camps, offlineData.tests, null, offlineData.vitals ?? []] as const;
       try {
-        const [c, tests, visit] = await Promise.all([campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null)]);
-        saveRefData(c, tests);
-        return [c, tests, visit] as const;
+        const [c, tests, visit, vitals] = await Promise.all([campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null), vitalsRepo.list()]);
+        saveRefData(c, tests, vitals);
+        return [c, tests, visit, vitals] as const;
       } catch (error) {
         const saved = !editId && isNetworkError(error) ? loadRefData() : null;
         if (!saved) throw error;
-        return [saved.camps, saved.tests, null] as const;
+        return [saved.camps, saved.tests, null, saved.vitals ?? []] as const;
       }
     };
     load()
-      .then(([c, tests, visit]) => {
+      .then(([c, tests, visit, vitals]) => {
+        setVitalList(vitals.filter(v => v.active));
         setCamps(c.filter(x => x.active || x.id === visit?.campId));
         setCatalog(tests.filter(x => x.serviceType !== 'Room'));
         if (editId && !visit) { toast({ title: t('Visit not found'), variant: 'destructive' }); router.replace('/quick-visits'); return; }
@@ -114,6 +118,7 @@ export default function QuickVisitFormPage() {
             followUp: visit.followUp, followUpNote: visit.followUpNote ?? '', leadStatus: visit.leadStatus, contactConsent: visit.contactConsent, recordConsent: true,
           });
           setEcgImages(visit.attachments);
+          setExtra(Object.fromEntries((visit.customVitals ?? []).map(c => [c.id, String(c.value)])));
           setChosen(visit.tests);
           setFee(String(visit.fee)); setFeeTouched(true); setFeePaid(visit.feePaid);
         }
@@ -182,6 +187,11 @@ export default function QuickVisitFormPage() {
     setErrors(problems);
     if (problems.length) { toast({ title: t('Check the form'), description: problems[0], variant: 'destructive' }); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setSaving(true);
+    // Readings for the extra vitals; ones for a vital that has since been switched off are kept on an edited visit.
+    const customVitals: CustomVital[] = [
+      ...(existing?.customVitals ?? []).filter(c => !vitalList.some(v => v.id === c.id)),
+      ...vitalList.flatMap(v => { const n = num(extra[v.id] ?? ''); return n === null || Number.isNaN(n) ? [] : [{ id: v.id, name: v.name, unit: v.unit, value: n }]; }),
+    ];
     const build = (attachments: string[]): Omit<QuickVisit, 'id'> => ({
       campId: visitType === 'Camp' ? campId : null, visitType, visitDate, name: f.name.trim(),
       age: num(f.age), gender: f.gender || '', mobileNumber: f.mobile.trim(),
@@ -189,11 +199,12 @@ export default function QuickVisitFormPage() {
       weightKg: num(f.weight), heightCm: num(f.height), bloodSugar: num(f.sugar), sugarType: num(f.sugar) === null ? '' : f.sugarType,
       ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: chosen, notes: f.notes.trim(), advice: f.advice.trim(),
       followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
+      customVitals,
       attachments, fee: num(fee) ?? 0, feePaid: (num(fee) ?? 0) > 0 && feePaid,
       convertedPatientId: link?.id ?? null, patientAlreadyRegistered: link ? (existing?.convertedPatientId === link.id ? !!existing.patientAlreadyRegistered : true) : false,
     });
     const clearForNext = () => {
-      setF(EMPTY); setLink(null); setMatches([]);
+      setF(EMPTY); setExtra({}); setLink(null); setMatches([]);
       setEcgImages([]); setChosen([]); setTestSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
       setSavedCount(c => c + 1);
       setSaving(false);
@@ -329,6 +340,16 @@ export default function QuickVisitFormPage() {
               </div>
             ))}
           </div>
+          {vitalList.length > 0 && (
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              {vitalList.map(v => (
+                <div key={v.id}>
+                  <Label htmlFor={`qv-x-${v.id}`}>{v.name}{v.unit ? <span className="text-xs text-muted-foreground"> ({v.unit})</span> : null}</Label>
+                  <Input id={`qv-x-${v.id}`} inputMode="decimal" value={extra[v.id] ?? ''} onChange={e => setExtra(prev => ({ ...prev, [v.id]: e.target.value.replace(/[^0-9.]/g, '') }))} />
+                </div>
+              ))}
+            </div>
+          )}
           {f.sugar.trim() !== '' && (
             <div role="radiogroup" aria-label={t('Sugar type')} className="flex gap-2">
               {(['Fasting', 'Random'] as const).map(type => (
@@ -339,6 +360,12 @@ export default function QuickVisitFormPage() {
           <div className="flex flex-wrap items-center gap-2" aria-live="polite">
             {bmiValue !== null && <Badge variant="outline">BMI {bmiValue}</Badge>}
             {flags.map(flag => <Badge key={flag.label} className={cn(flagClass(flag.severity))}>{t(flag.label)}</Badge>)}
+            {vitalList.map(v => {
+              const n = num(extra[v.id] ?? '');
+              if (n === null || Number.isNaN(n)) return null;
+              const off = v.normalHigh != null && n > v.normalHigh ? t('high') : v.normalLow != null && n < v.normalLow ? t('low') : '';
+              return off ? <Badge key={v.id} className={cn(flagClass('watch'))}>{v.name} {off}</Badge> : null;
+            })}
             {flags.length === 0 && bmiValue === null && <span className="text-sm text-muted-foreground">{t('Readings outside the normal range are flagged here.')}</span>}
           </div>
         </CardContent>

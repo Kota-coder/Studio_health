@@ -18,6 +18,7 @@ import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { camps as campsRepo, quickVisits as visitsRepo } from '@/lib/data';
+import { DEFAULT_DATE_FILTER, DateRangeFilter, dateFilterRange, describeDateFilter, type DateFilterValue } from '@/components/date-range-filter';
 import { downloadCsv, csvFilename } from '@/lib/csv';
 import { formatDate } from '@/lib/format';
 import { vitalFlags, worstSeverity } from '@/lib/vitals';
@@ -30,6 +31,8 @@ function QuickVisitsList() {
   const { toast } = useToast();
   const [visits, setVisits] = useState<QuickVisit[] | null>(null);
   const [camps, setCamps] = useState<Camp[]>([]);
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(DEFAULT_DATE_FILTER);
+  const [reading, setReading] = useState(false);
   const [campFilter, setCampFilter] = useState(useSearchParams().get('camp') ?? ALL);
   const [typeFilter, setTypeFilter] = useState(ALL);
   const [search, setSearch] = useState('');
@@ -38,11 +41,16 @@ function QuickVisitsList() {
   const queue = useOfflineQueue();
   const [linking, setLinking] = useState<QuickVisit | null>(null);
 
+  // Only the chosen days are read from the database, so the list stays quick as visits pile up.
   useEffect(() => {
-    Promise.all([visitsRepo.list(), campsRepo.list()])
-      .then(([v, c]) => { setVisits(v); setCamps(c); })
-      .catch(() => { toast({ title: t('Error'), description: t('Could not load quick visits.'), variant: 'destructive' }); setVisits([]); });
-  }, [toast, t]);
+    let stale = false;
+    setReading(true);
+    Promise.all([visitsRepo.list(dateFilterRange(dateFilter)), campsRepo.list()])
+      .then(([v, c]) => { if (!stale) { setVisits(v); setCamps(c); } })
+      .catch(() => { if (!stale) { toast({ title: t('Error'), description: t('Could not load quick visits.'), variant: 'destructive' }); setVisits(prev => prev ?? []); } })
+      .finally(() => { if (!stale) setReading(false); });
+    return () => { stale = true; };
+  }, [dateFilter, toast, t]);
 
   const campName = useMemo(() => new Map(camps.map(c => [c.id, c.name])), [camps]);
   const severity = (v: QuickVisit) => worstSeverity(vitalFlags(v)) !== 'ok' || v.ecgResult === 'Abnormal' ? (worstSeverity(vitalFlags(v)) === 'urgent' ? 'urgent' : 'watch') : 'ok';
@@ -72,11 +80,12 @@ function QuickVisitsList() {
   };
 
   const exportCsv = () => downloadCsv([
-    ['Date', 'Type', 'Camp', 'Name', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Admitted as patient', 'Recorded by'],
+    ['Date', 'Type', 'Camp', 'Name', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Other vitals', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Admitted as patient', 'Recorded by'],
     ...rows.map(v => [
       v.visitDate, v.visitType, v.campId ? campName.get(v.campId) ?? '' : '', v.name, v.age ?? '', v.gender ?? '', v.mobileNumber ?? '',
       v.bpSystolic != null && v.bpDiastolic != null ? `${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse ?? '', v.temperatureF ?? '', v.spo2 ?? '', v.weightKg ?? '', v.heightCm ?? '',
       v.bloodSugar ?? '', v.sugarType ?? '', v.ecgResult, v.ecgNotes ?? '', v.tests.map(x => x.name).join('; '), vitalFlags(v).map(x => x.label).join('; '),
+      (v.customVitals ?? []).map(c => `${c.name} ${c.value}${c.unit ? ` ${c.unit}` : ''}`).join('; '),
       v.notes ?? '', v.advice ?? '', v.followUp ? 'Yes' : 'No', v.followUpNote ?? '', v.leadStatus, v.contactConsent ? 'Yes' : 'No', v.fee, v.feePaid ? 'Yes' : 'No',
       v.convertedPatientId ?? '', v.createdByStaffName ?? '',
     ]),
@@ -104,7 +113,9 @@ function QuickVisitsList() {
       </div>
 
       <Card>
-        <CardContent className="grid gap-4 pt-6">
+        <CardContent className="grid grid-cols-1 gap-4 pt-6">
+          <DateRangeFilter value={dateFilter} onChange={setDateFilter} idPrefix="visits" />
+          <p className="text-sm text-muted-foreground" role="status">{reading ? t('Loading...') : describeDateFilter(dateFilter, t)}</p>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <Input aria-label={t('Search name or mobile')} placeholder={t('Search name or mobile')} value={search} onChange={e => setSearch(e.target.value)} />
             <Select value={campFilter} onValueChange={setCampFilter}>
@@ -205,7 +216,7 @@ function QuickVisitsList() {
                         {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
                       </div>
                       {v.tests.length > 0 && <p className="text-xs text-muted-foreground">{v.tests.map(x => x.name).join(', ')}</p>}
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <Select value={v.leadStatus} onValueChange={st => setLead(v, st as LeadStatus)}>
                             <SelectTrigger className="h-9 w-[140px]" aria-label={t('Lead status')}><SelectValue /></SelectTrigger>
@@ -213,7 +224,7 @@ function QuickVisitsList() {
                           </Select>
                           {!v.contactConsent && <p className="mt-1 text-xs text-muted-foreground">{t('Do not contact')}</p>}
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           {!v.convertedPatientId && <Button variant="outline" size="icon" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>}
                           <Button variant="outline" size="icon" onClick={() => setLinking(v)} aria-label={t('Link {name} to a patient', { name: v.name })}><Link2 className="h-4 w-4" /></Button>
                           <Button variant="outline" size="icon" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>

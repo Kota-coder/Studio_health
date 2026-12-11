@@ -42,13 +42,16 @@ export default function VisitInsightsPage() {
   const [filter, setFilter] = useState<DateFilterValue>(DEFAULT_DATE_FILTER);
   const [type, setType] = useState(ALL);
 
-  useEffect(() => {
-    Promise.all([visitsRepo.list(), campsRepo.list()])
-      .then(([v, c]) => { setVisits(v); setCamps(c); })
-      .catch(() => { toast({ title: t('Error'), description: t('Could not load quick visits.'), variant: 'destructive' }); setVisits([]); });
-  }, [toast, t]);
-
   const period = useMemo(() => dateFilterRange(filter), [filter]);
+
+  // Only the chosen period is read from the database (up to 20,000 visits), not every visit ever recorded.
+  useEffect(() => {
+    let stale = false;
+    Promise.all([visitsRepo.list({ ...period, limit: 20000 }), campsRepo.list()])
+      .then(([v, c]) => { if (!stale) { setVisits(v); setCamps(c); } })
+      .catch(() => { if (!stale) { toast({ title: t('Error'), description: t('Could not load quick visits.'), variant: 'destructive' }); setVisits(prev => prev ?? []); } });
+    return () => { stale = true; };
+  }, [period, toast, t]);
   const inRange = useMemo(() => (visits ?? []).filter(v => inPeriod(v.visitDate, period) && (type === ALL || v.visitType === type)), [visits, period, type]);
   const showCamps = type !== 'Outpatient';
   const stats = useMemo(() => totals(inRange), [inRange]);

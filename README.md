@@ -343,6 +343,31 @@ database enforces the same rules with row level security.
 - A forgotten passcode cannot be recovered: **Forgot it? Erase saved visits** removes what is on the device that has not been sent.
 - This is the one place the app keeps patient details on a device. Everything else still comes from the server. Editing a visit, printing a slip and the other pages need internet.
 
+### Light setup for clinics and camps
+
+Most visits are quick: an outpatient seen by a doctor, or a person at a camp, with vitals, an ECG, a few tests and a
+small fee. Only a few patients are admitted. **Hospital Profile → Menus and features** has a one-click **Clinic &
+camps (light)** setting that keeps Quick Visits, camps, billing and the test price list, and switches off what only
+admitted patients use (lab and pharmacy queues, stock, vendors, insurance, departments, duty roster, referrals and
+payments out). **Full hospital** turns everything back on. Switched-off features are skipped by the database too, so
+the dashboard does less work. The dashboard starts with **Seen today** (outpatients, camps, follow-ups).
+
+### Vitals (Setup → Vitals)
+
+Blood pressure, pulse, temperature, SpO₂, weight, height and blood sugar are always on the Quick Visit form. The Admin
+can add more for the need of the hour (respiratory rate, waist, peak flow, a rapid test result), each with a unit and a
+normal range; readings outside the range are flagged. Switch one off when it is not needed. The name and unit are kept
+on each visit, so renaming a vital later does not change old visits.
+
+### Insurance and Aarogyasri (admitted patients)
+
+For inpatients, the registration form has an **Insurance / Aarogyasri** section (scheme, insurer or TPA, policy or
+health card number, validity, scanned documents). On a bill, **Insurer pays (₹)** is the part claimed from the
+insurer; the patient pays the rest. The bill goes into a claim, and is **Paid only when the patient has paid their
+share and the claim is Settled**. **Insurance Claims** lists the claims with what is still waiting from insurers, and
+records approval, the amount received, the date and reference. Money totals count what has actually come in.
+Switch the feature off under Menus and features if a hospital does not use it.
+
 ## Online payment providers (future)
 
 The app is ready for an online payment provider such as Razorpay, PhonePe or Cashfree, so bills

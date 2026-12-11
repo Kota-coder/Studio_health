@@ -22,7 +22,7 @@ import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
-import type { Camp, QuickVisit } from '@/types/quickVisit';
+import type { Camp, QuickVisit, VitalType } from '@/types/quickVisit';
 import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
 
 // A patient who may be the person on a quick visit, and why (same mobile number or same name).
@@ -69,6 +69,7 @@ function checkDeleted(result: { data: unknown; error: { message: string } | null
 // Plain words for the "already exists" errors the database raises (see the unique indexes in the schema).
 const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/vendors_name_idx/, 'A vendor with this name already exists.'],
+  [/vital_types_name_idx/, 'A vital with this name already exists.'],
   [/vendors_gstin_idx/, 'Another vendor already has this GSTIN.'],
   [/medications_name_idx/, 'A medicine with this name and unit already exists.'],
   [/materials_name_idx/, 'A material with this name already exists.'],
@@ -196,6 +197,13 @@ export const materials = {
 };
 export const vendors = table<Vendor>('vendors', 'name', [], REFERENCE_TTL);
 export const camps = table<Camp>('camps', 'camp_date', ['created_at'], REFERENCE_TTL);
+// The extra vitals a hospital records on quick visits (Setup → Vitals); active ones show on the form.
+const vitalTable = table<VitalType>('vital_types', 'sort_order', ['created_at'], REFERENCE_TTL);
+const vitalFromRow = (v: VitalType): VitalType => ({ ...v, normalLow: numberOrNull(v.normalLow), normalHigh: numberOrNull(v.normalHigh), sortOrder: Number(v.sortOrder ?? 0) });
+export const vitalTypes = {
+  ...vitalTable,
+  async list(): Promise<VitalType[]> { return (await vitalTable.list()).map(vitalFromRow); },
+};
 // Insurance claims: what is claimed from an insurer or scheme such as Aarogyasri, and what came back.
 // Changing a claim's status updates the bills it covers, so their summaries are read again.
 const claimTable = table<InsuranceClaim>('insurance_claims', 'created_at', ['created_at', 'updated_at', 'created_by_staff_id', 'created_by_staff_name']);
@@ -231,12 +239,24 @@ const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
   ...v,
   age: numberOrNull(v.age), bpSystolic: numberOrNull(v.bpSystolic), bpDiastolic: numberOrNull(v.bpDiastolic), pulse: numberOrNull(v.pulse),
   temperatureF: numberOrNull(v.temperatureF), spo2: numberOrNull(v.spo2), weightKg: numberOrNull(v.weightKg), heightCm: numberOrNull(v.heightCm),
-  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [],
+  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
 });
 export const quickVisits = {
   ...quickVisitTable,
-  // Newest first.
-  async list() { return (await quickVisitTable.list()).map(quickVisitFromRow).reverse(); },
+  // Newest first, for a date range (yyyy-MM-dd, both ends inclusive). Without a range it is the
+  // latest 2000 visits, so the list never grows without limit as camps add people every day.
+  async list(filter?: { from?: string; to?: string; limit?: number }): Promise<QuickVisit[]> {
+    let query = db().from('quick_visits').select('*');
+    if (filter?.from) query = query.gte('visit_date', filter.from);
+    if (filter?.to) query = query.lte('visit_date', filter.to);
+    const rows = check(await query.order('visit_date', { ascending: false }).order('created_at', { ascending: false }).limit(filter?.limit ?? 2000));
+    return (rows as Row[]).map(r => quickVisitFromRow(fromRow<QuickVisit>(r)));
+  },
+  // How many people each camp has seen (counted in the database).
+  async campCounts(): Promise<Map<string, number>> {
+    const rows = check(await db().rpc('camp_visit_counts')) as Array<{ camp_id: string; visits: number | string }>;
+    return new Map(rows.map(r => [r.camp_id, Number(r.visits)]));
+  },
   async get(id: string) { const v = await quickVisitTable.get(id); return v && quickVisitFromRow(v); },
   async create(obj: Omit<QuickVisit, 'id'>) { return quickVisitFromRow(await quickVisitTable.create(obj)); },
   async update(id: string, changes: Partial<QuickVisit>) { return quickVisitFromRow(await quickVisitTable.update(id, changes)); },
@@ -650,6 +670,7 @@ export interface HomeSummary {
   lab?: { mine: number; waiting: number; urgent: number };
   pharmacy?: { waiting: number; dispensedToday: number };
   approvals?: { pending: number }; // Super Admin: discounts waiting for approval
+  visits?: { today: number; camp: number; outpatient: number; followUps: number }; // quick visits seen today
 }
 
 export function homeSummary(): Promise<HomeSummary | null> {

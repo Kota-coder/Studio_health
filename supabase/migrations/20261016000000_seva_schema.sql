@@ -2129,6 +2129,14 @@ begin
                   order by shift_date, start_time
                   limit 1)));
 
+  -- Quick visits seen today (outpatients and camps), for the roles that record them.
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Receptionist', 'Lab Technician']) and public.module_on('quickVisits') then
+    result := result || (select jsonb_build_object('visits', jsonb_build_object(
+      'today', count(*), 'camp', count(*) filter (where visit_type = 'Camp'), 'outpatient', count(*) filter (where visit_type = 'Outpatient'),
+      'followUps', (select count(*) from public.quick_visits where follow_up and lead_status in ('New', 'Called'))))
+      from public.quick_visits where visit_date = today);
+  end if;
+
   -- Discounts waiting for the Super Admin's approval.
   if public.has_role(array['Super Admin']) then
     result := result || jsonb_build_object('approvals', jsonb_build_object(
@@ -2136,7 +2144,7 @@ begin
   end if;
 
   -- Billing (every role that opens Billing).
-  if public.can_see_bills() then
+  if public.can_see_bills() and public.module_on('billing') then
     result := result || (select jsonb_build_object('billing', jsonb_build_object(
       'todayCount', count(*) filter (where billed_on = today and payment_status <> 'Cancelled'),
       'todayAmount', coalesce(sum(total_amount) filter (where billed_on = today and payment_status <> 'Cancelled'), 0),
@@ -2146,7 +2154,7 @@ begin
   end if;
 
   -- Money in and out (the Financial Dashboard roles).
-  if public.page_allowed('financialDashboard') then
+  if public.page_allowed('financialDashboard') and public.module_on('financialDashboard') then
     result := result || jsonb_build_object('money', jsonb_build_object(
       'collectedToday', (select coalesce(sum(total_amount), 0) from public.bills
                          where payment_status = 'Paid' and public.parse_dmy(payment_date) = today),
@@ -2157,7 +2165,7 @@ begin
   end if;
 
   -- Fees the hospital owes (the roles that settle them).
-  if public.has_role(array['Super Admin', 'Admin', 'Accounts']) and public.page_allowed('payments') then
+  if public.has_role(array['Super Admin', 'Admin', 'Accounts']) and public.page_allowed('payments') and public.module_on('payments') then
     result := result || (select jsonb_build_object('feesOwed', jsonb_build_object(
       'doctorAmount', coalesce(sum(doctor_fee) filter (where doctor_fee_status = 'Pending' and attending_doctor_id is not null), 0),
       'doctorCases', count(*) filter (where doctor_fee is not null and doctor_fee_status = 'Pending' and attending_doctor_id is not null),
@@ -2175,7 +2183,7 @@ begin
   end if;
 
   -- Stock needing a refill (the Inventory roles).
-  if public.page_allowed('inventory') then
+  if public.page_allowed('inventory') and public.module_on('inventory') then
     -- Low: at or below the refill level, or less than two weeks' stock at the last 30 days' use.
     result := result || (with movements as (
         select coalesce(medication_id, material_id) as item_id, sum(quantity) as on_hand,
@@ -2195,7 +2203,7 @@ begin
   end if;
 
   -- Pharmacy orders waiting to be dispensed, and dispensed today.
-  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Pharmacist']) then
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Pharmacist']) and public.module_on('pharmacyOrders') then
     result := result || (select jsonb_build_object('pharmacy', jsonb_build_object(
       'waiting', count(*) filter (where status = 'Requested'),
       'dispensedToday', count(*) filter (where status = 'Dispensed' and (dispensed_at at time zone tz)::date = today)))
@@ -2204,7 +2212,7 @@ begin
   end if;
 
   -- Lab requests: assigned to me, and waiting in the queue for a technician.
-  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Lab Technician']) then
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Lab Technician']) and public.module_on('labRequests') then
     result := result || (select jsonb_build_object('lab', jsonb_build_object(
       'mine', count(*) filter (where assigned_to_staff_id = me),
       'waiting', count(*) filter (where assigned_to_staff_id is null),
@@ -2808,6 +2816,69 @@ create policy insurance_claims_update on public.insurance_claims for update to a
   using ((select public.can_see_bills())) with check ((select public.can_see_bills()));
 create policy insurance_claims_delete on public.insurance_claims for delete to authenticated
   using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
+-- Vitals to record on a quick visit, set up by the Admin: "the vitals of the hour"
+-- -----------------------------------------------------------------------------
+-- The fixed readings (BP, pulse, temperature, SpO2, weight, height, sugar) are columns of
+-- quick_visits. Anything else a camp or clinic wants to record (respiratory rate, peak flow,
+-- waist, a rapid test result ...) is a vital type; its readings are kept on the visit as
+-- custom_vitals, with the name and unit as they were that day, so renaming a vital later does
+-- not change old visits.
+create sequence if not exists public.vital_types_seq;
+create table if not exists public.vital_types (
+  id          text primary key default 'vt_' || nextval('public.vital_types_seq'),
+  name        text not null,
+  unit        text not null default '',
+  normal_low  numeric,
+  normal_high numeric,
+  active      boolean not null default true,
+  sort_order  integer not null default 0,
+  created_at  timestamptz not null default now(),
+  constraint vital_types_name_check check (length(trim(name)) > 0),
+  constraint vital_types_range_check check (normal_low is null or normal_high is null or normal_low <= normal_high)
+);
+do $$ begin
+  create unique index if not exists vital_types_name_idx on public.vital_types (lower(trim(name)));
+exception when unique_violation then
+  raise notice 'vital_types_name_idx skipped: duplicate vital names exist; remove them and run again.';
+end $$;
+
+alter table public.quick_visits add column if not exists custom_vitals jsonb not null default '[]';
+alter table public.quick_visits drop constraint if exists quick_visits_custom_vitals_check;
+alter table public.quick_visits add constraint quick_visits_custom_vitals_check check (jsonb_typeof(custom_vitals) = 'array');
+
+alter table public.vital_types enable row level security;
+drop policy if exists vital_types_select on public.vital_types;
+drop policy if exists vital_types_insert on public.vital_types;
+drop policy if exists vital_types_update on public.vital_types;
+drop policy if exists vital_types_delete on public.vital_types;
+create policy vital_types_select on public.vital_types for select to authenticated
+  using ((select public.is_active_staff()));
+create policy vital_types_insert on public.vital_types for insert to authenticated
+  with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_types_update on public.vital_types for update to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin']))) with check ((select public.has_role(array['Super Admin', 'Admin'])));
+create policy vital_types_delete on public.vital_types for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
+-- Speed for the everyday screens
+-- -----------------------------------------------------------------------------
+-- Quick visits are read newest first, usually for a date range: one index serves the order and the range.
+create index if not exists quick_visits_date_created_idx on public.quick_visits (visit_date desc, created_at desc);
+drop index if exists public.quick_visits_date_idx;
+-- "Collected today / this month" reads Paid bills by the day they were paid.
+create index if not exists bills_paid_on_idx on public.bills ((public.parse_dmy(payment_date))) where payment_status = 'Paid';
+-- The unpaid and partly paid bills (billing list filter, dashboard, patient pages).
+create index if not exists bills_open_idx on public.bills (patient_id) where payment_status in ('Unpaid', 'Partially Paid');
+-- People seen per camp, counted in the database instead of reading every visit.
+create or replace function public.camp_visit_counts() returns table (camp_id text, visits bigint)
+language sql stable security invoker set search_path = public as $$
+  select camp_id, count(*) from public.quick_visits where camp_id is not null group by camp_id
+$$;
+revoke all on function public.camp_visit_counts() from public;
+grant execute on function public.camp_visit_counts() to authenticated;
 
 -- Tell the API to pick up the changes straight away.
 notify pgrst, 'reload schema';

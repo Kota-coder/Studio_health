@@ -48,6 +48,7 @@ export default function VisitPrint() {
     ['Weight', visit.weightKg != null ? `${visit.weightKg} kg` : ''],
     ['Height', visit.heightCm != null ? `${visit.heightCm} cm` : ''],
     ['BMI', bmiValue != null ? String(bmiValue) : ''],
+    ...(visit.customVitals ?? []).map(c => [c.name, `${c.value}${c.unit ? ` ${c.unit}` : ''}`]),
   ] as Array<[string, string]>).filter(([, value]) => value);
 
   return (

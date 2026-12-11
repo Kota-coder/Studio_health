@@ -1,15 +1,15 @@
-// The camps and the test price list, kept on the device so the quick visit screen can be used
+// The camps, the test price list and the vitals to record, kept on the device so the quick visit screen can be used
 // without internet. This is hospital reference data (names of camps, test names and prices),
 // not patient details.
-import type { Camp } from '@/types/quickVisit';
+import type { Camp, VitalType } from '@/types/quickVisit';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 
 const KEY = 'seva.quickVisit.refdata';
 
-export interface RefData { savedAt: number; camps: Camp[]; tests: MedicalTestCatalogItem[] }
+export interface RefData { savedAt: number; camps: Camp[]; tests: MedicalTestCatalogItem[]; vitals?: VitalType[] }
 
-export function saveRefData(camps: Camp[], tests: MedicalTestCatalogItem[]) {
-  try { localStorage.setItem(KEY, JSON.stringify({ savedAt: Date.now(), camps, tests } satisfies RefData)); } catch { /* storage full or blocked */ }
+export function saveRefData(camps: Camp[], tests: MedicalTestCatalogItem[], vitals: VitalType[] = []) {
+  try { localStorage.setItem(KEY, JSON.stringify({ savedAt: Date.now(), camps, tests, vitals } satisfies RefData)); } catch { /* storage full or blocked */ }
 }
 
 export function loadRefData(): RefData | null {

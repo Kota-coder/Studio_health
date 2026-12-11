@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from '@/components/app-link';
 import { format } from 'date-fns';
 import { Edit3, HeartPulse, PlusCircle, Tent, Users } from 'lucide-react';
@@ -17,7 +17,7 @@ import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { camps as campsRepo, quickVisits as visitsRepo } from '@/lib/data';
 import { formatDate } from '@/lib/format';
-import type { Camp, QuickVisit } from '@/types/quickVisit';
+import type { Camp } from '@/types/quickVisit';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
 const EMPTY = { name: '', campDate: today(), place: '', notes: '', active: true };
@@ -28,28 +28,22 @@ export default function CampsPage() {
   const t = useT();
   const { toast } = useToast();
   const [camps, setCamps] = useState<Camp[] | null>(null);
-  const [visits, setVisits] = useState<QuickVisit[]>([]);
+  const [counts, setCounts] = useState<Map<string, number>>(new Map());
   const [editing, setEditing] = useState<{ id: string | null } | null>(null);
   const [form, setForm] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
     try {
-      const [c, v] = await Promise.all([campsRepo.list(), visitsRepo.list()]);
+      const [c, n] = await Promise.all([campsRepo.list(), visitsRepo.campCounts()]);
       setCamps([...c].sort((a, b) => b.campDate.localeCompare(a.campDate)));
-      setVisits(v);
+      setCounts(n);
     } catch {
       toast({ title: t('Error'), description: t('Could not load camps.'), variant: 'destructive' });
       setCamps([]);
     }
   };
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
-
-  const counts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const v of visits) if (v.campId) map.set(v.campId, (map.get(v.campId) ?? 0) + 1);
-    return map;
-  }, [visits]);
 
   const open = (camp?: Camp) => {
     setForm(camp ? { name: camp.name, campDate: camp.campDate, place: camp.place ?? '', notes: camp.notes ?? '', active: camp.active } : { ...EMPTY, campDate: today() });

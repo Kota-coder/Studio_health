@@ -51,7 +51,8 @@ export interface QuickVisit {
   leadStatus: LeadStatus;
   contactConsent: boolean; // agreed to be called about follow-up and offers
   consentGivenAt?: string | null;
-  attachments: string[]; // ECG strips and reports
+  attachments: string[];
+  customVitals?: CustomVital[]; // extra vitals set up by the Admin (see VitalType) // ECG strips and reports
   fee: number; // 0 for most camp visits
   feePaid: boolean;
   convertedPatientId?: number | null; // the patient record this visit is linked to
@@ -59,3 +60,18 @@ export interface QuickVisit {
   createdByStaffName?: string;
   createdAt?: string;
 }
+
+// A vital the hospital chose to record on quick visits, beyond the fixed ones (Setup → Vitals).
+export interface VitalType {
+  id: string;
+  name: string;
+  unit: string;
+  normalLow?: number | null;
+  normalHigh?: number | null;
+  active: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+// One such reading on a visit. The name and unit are kept as they were that day.
+export interface CustomVital { id: string; name: string; unit: string; value: number }

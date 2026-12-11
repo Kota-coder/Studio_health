@@ -14,6 +14,8 @@ export const PAGE_ROLES = {
   // Quick check-ups (vitals, ECG, a few tests) in the hospital or at a camp, and the camps themselves.
   quickVisits: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Lab Technician"],
   camps: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
+  // The extra vitals recorded on quick visits (Setup).
+  vitalTypes: ["Super Admin", "Admin"],
   // People seen per day and how each camp location is doing.
   visitInsights: ["Super Admin", "Admin", "Doctor", "Accounts"],
   // Claims to insurers and schemes such as Aarogyasri: sent, followed up and settled by the billing staff.

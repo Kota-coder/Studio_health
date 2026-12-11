@@ -2,7 +2,7 @@
 
 import Link from '@/components/app-link';
 import { format, parseISO } from 'date-fns';
-import { AlertTriangle, Boxes, CalendarClock, ClipboardList, HandCoins, IndianRupee, Microscope, Receipt, ShieldCheck, Stethoscope, Users } from 'lucide-react';
+import { AlertTriangle, Boxes, CalendarClock, ClipboardList, HandCoins, HeartPulse, IndianRupee, Microscope, Receipt, ShieldCheck, Stethoscope, Users } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { useT } from '@/components/language-provider';
 import { useFeatures } from '@/hooks/use-features';
@@ -50,6 +50,12 @@ export function RoleSummary({ summary, user, onShowMine }: { summary: HomeSummar
   const admin: React.ReactNode[] = [];
   const { patients, duty } = summary;
 
+  // Quick visits come first: most people seen are outpatients and camp visits.
+  if (summary.visits && isOn('quickVisits')) {
+    const v = summary.visits;
+    care.push(<Tile key="visits" icon={HeartPulse} title={t('Seen today')} href="/quick-visits" value={String(v.today)}
+      detail={[t('{n} outpatient', { n: v.outpatient }), t('{n} at camps', { n: v.camp }), v.followUps ? t('{n} to follow up', { n: v.followUps }) : ''].filter(Boolean).join(' · ')} />);
+  }
   if (clinical) {
     care.push(<Tile key="mine" icon={Stethoscope} title={t('My patients')} value={String(patients.mine)}
       detail={patients.myCritical ? t('{n} critical', { n: patients.myCritical }) : t('None critical')}
