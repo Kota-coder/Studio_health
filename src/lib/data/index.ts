@@ -22,6 +22,7 @@ import type { HospitalLink } from '@/types/hospitalLink';
 import type { LabTechnician, TestRequest } from '@/types/testRequest';
 import type { PharmacyOrder, PharmacyOrderItem } from '@/types/pharmacyOrder';
 import type { AppNotification } from '@/types/notification';
+import type { Camp, QuickVisit } from '@/types/quickVisit';
 import type { BillItem, BillItemBatch } from '@/types/billing';
 import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
@@ -71,6 +72,8 @@ const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/referring_doctors_name_idx/, 'A referring doctor with this name and phone number already exists.'],
   [/purchase_invoices_number_idx/, 'This invoice number is already recorded for this vendor.'],
   [/stock_batches_batch_idx/, 'The same batch number appears twice for one medicine on this invoice.'],
+  [/camps_name_idx/, 'A camp with this name and date already exists.'],
+  [/quick_visits_person_idx/, 'This person is already recorded for this day (same name and mobile number).'],
   [/staff_email_key/, 'A staff member with this email already exists.'],
   [/departments_name_key/, 'A department with this name already exists.'],
   [/payment_methods_name_key/, 'A payment method with this name already exists.'],
@@ -188,6 +191,23 @@ export const materials = {
   async get(id: string) { const m = await materialTable.get(id); return m && { ...m, reorderLevel: numberOrNull(m.reorderLevel) }; },
 };
 export const vendors = table<Vendor>('vendors', 'name', [], REFERENCE_TTL);
+export const camps = table<Camp>('camps', 'camp_date', ['created_at'], REFERENCE_TTL);
+// Quick visits: a fast check-up without registration (see quick_visits in the schema).
+const quickVisitTable = table<QuickVisit>('quick_visits', 'created_at', ['created_at', 'created_by_staff_name', 'created_by_staff_id', 'consent_given_at']);
+const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
+  ...v,
+  age: numberOrNull(v.age), bpSystolic: numberOrNull(v.bpSystolic), bpDiastolic: numberOrNull(v.bpDiastolic), pulse: numberOrNull(v.pulse),
+  temperatureF: numberOrNull(v.temperatureF), spo2: numberOrNull(v.spo2), weightKg: numberOrNull(v.weightKg), heightCm: numberOrNull(v.heightCm),
+  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [],
+});
+export const quickVisits = {
+  ...quickVisitTable,
+  // Newest first.
+  async list() { return (await quickVisitTable.list()).map(quickVisitFromRow).reverse(); },
+  async get(id: string) { const v = await quickVisitTable.get(id); return v && quickVisitFromRow(v); },
+  async create(obj: Omit<QuickVisit, 'id'>) { return quickVisitFromRow(await quickVisitTable.create(obj)); },
+  async update(id: string, changes: Partial<QuickVisit>) { return quickVisitFromRow(await quickVisitTable.update(id, changes)); },
+};
 // The Super Admin's other hospitals (links only; see hospital_links in the schema).
 export const hospitalLinks = table<HospitalLink>('hospital_links', 'sort_order', ['created_at'], REFERENCE_TTL);
 const testCatalogTable = table<MedicalTestCatalogItem>('medical_test_catalog', 'name', [], REFERENCE_TTL);

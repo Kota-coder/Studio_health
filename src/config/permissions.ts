@@ -11,6 +11,9 @@ export const PAGE_ROLES = {
   dashboard: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Lab Technician", "Pharmacist"],
   // The lab queue (the database's home_summary() shows its tile to the same roles).
   lab: ["Super Admin", "Admin", "Doctor", "Nurse", "Lab Technician"],
+  // Quick check-ups (vitals, ECG, a few tests) in the hospital or at a camp, and the camps themselves.
+  quickVisits: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Lab Technician"],
+  camps: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
   // The pharmacy's queue of medicines ordered on patient pages (home_summary() likewise).
   pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible

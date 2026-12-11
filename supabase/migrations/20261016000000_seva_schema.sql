@@ -2524,5 +2524,117 @@ begin
 end
 $$;
 
+-- -----------------------------------------------------------------------------
+-- Quick visits and camps: a fast check-up without full registration
+-- -----------------------------------------------------------------------------
+-- A quick visit is one person seen for vitals, an ECG or a few tests, in the hospital
+-- (Outpatient) or at a camp outside it (Camp). Camps are mostly free and used to bring people
+-- in, so a visit also records whether the person agreed to be contacted and where the lead
+-- stands. "Admit later" turns a visit into a registered patient (converted_patient_id).
+
+create sequence if not exists public.camps_seq;
+create table if not exists public.camps (
+  id          text primary key default 'camp_' || nextval('public.camps_seq'),
+  name        text not null,
+  camp_date   date not null default current_date,
+  place       text default '',
+  notes       text default '',
+  active      boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+do $$ begin create unique index if not exists camps_name_idx on public.camps (lower(trim(name)), camp_date);
+exception when unique_violation then raise notice 'camps_name_idx skipped: duplicate camps exist'; end $$;
+
+create sequence if not exists public.quick_visits_seq;
+create table if not exists public.quick_visits (
+  id                    text primary key default 'qv_' || nextval('public.quick_visits_seq'),
+  camp_id               text references public.camps (id) on delete set null,
+  visit_type            text not null default 'Outpatient',
+  visit_date            date not null default current_date,
+  name                  text not null,
+  age                   integer,
+  gender                text default '',
+  mobile_number         text default '',
+  bp_systolic           integer,
+  bp_diastolic          integer,
+  pulse                 integer,
+  temperature_f         numeric(5, 1),
+  spo2                  integer,
+  weight_kg             numeric(5, 1),
+  height_cm             numeric(5, 1),
+  blood_sugar           integer,
+  sugar_type            text default '',
+  ecg_result            text default 'Not done',
+  ecg_notes             text default '',
+  tests                 jsonb not null default '[]'::jsonb,   -- [{testId, name, price}]
+  notes                 text default '',
+  advice                text default '',
+  follow_up             boolean not null default false,
+  follow_up_note        text default '',
+  lead_status           text not null default 'New',
+  contact_consent       boolean not null default false,       -- OK to call about follow-up and offers
+  consent_given_at      timestamptz,                          -- agreed to have the check-up recorded
+  attachments           text[] not null default '{}',          -- ECG strips and reports
+  fee                   numeric(12, 2) not null default 0,
+  fee_paid              boolean not null default false,
+  converted_patient_id  bigint references public.patients (id) on delete set null,
+  created_by_staff_id   bigint references public.staff (id) on delete set null,
+  created_by_staff_name text,
+  created_at            timestamptz not null default now(),
+  constraint quick_visits_type_check check (visit_type in ('Camp', 'Outpatient')),
+  constraint quick_visits_ecg_check check (ecg_result in ('Not done', 'Normal', 'Abnormal', 'Needs review')),
+  constraint quick_visits_lead_check check (lead_status in ('New', 'Called', 'Booked', 'Not interested')),
+  constraint quick_visits_fee_check check (fee >= 0)
+);
+create index if not exists quick_visits_date_idx on public.quick_visits (visit_date desc);
+create index if not exists quick_visits_camp_idx on public.quick_visits (camp_id);
+-- The same person is not entered twice on the same day for the same camp (or for the hospital).
+do $$ begin create unique index if not exists quick_visits_person_idx
+  on public.quick_visits (visit_date, lower(trim(name)), trim(coalesce(mobile_number, '')), coalesce(camp_id, ''));
+exception when unique_violation then raise notice 'quick_visits_person_idx skipped: duplicate visits exist'; end $$;
+
+-- Who recorded a visit is set by the database, not the browser.
+create or replace function public.stamp_quick_visit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.role() is distinct from 'service_role' then
+    if tg_op = 'INSERT' then
+      new.created_by_staff_id := public.current_staff_id();
+    else
+      new.created_by_staff_id := old.created_by_staff_id;
+    end if;
+    new.created_by_staff_name := (select name from public.staff where id = new.created_by_staff_id);
+  end if;
+  -- The time the person agreed to have the check-up recorded (the form will not save without it).
+  if tg_op = 'INSERT' then
+    new.consent_given_at := coalesce(new.consent_given_at, now());
+  else
+    new.consent_given_at := old.consent_given_at;
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists quick_visits_stamp on public.quick_visits;
+create trigger quick_visits_stamp before insert or update on public.quick_visits
+  for each row execute function public.stamp_quick_visit();
+
+alter table public.camps enable row level security;
+alter table public.quick_visits enable row level security;
+do $$
+declare t text;
+begin
+  foreach t in array array['camps', 'quick_visits'] loop
+    execute format('drop policy if exists %1$s_select on public.%1$s', t);
+    execute format('drop policy if exists %1$s_insert on public.%1$s', t);
+    execute format('drop policy if exists %1$s_update on public.%1$s', t);
+    execute format('drop policy if exists %1$s_delete on public.%1$s', t);
+    execute format('create policy %1$s_select on public.%1$s for select to authenticated using ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_insert on public.%1$s for insert to authenticated with check ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_update on public.%1$s for update to authenticated using ((select public.is_active_staff())) with check ((select public.is_active_staff()))', t);
+    execute format('create policy %1$s_delete on public.%1$s for delete to authenticated using ((select public.has_role(array[''Super Admin'', ''Admin''])))', t);
+  end loop;
+end
+$$;
+
 -- Tell the API to pick up the changes straight away.
 notify pgrst, 'reload schema';

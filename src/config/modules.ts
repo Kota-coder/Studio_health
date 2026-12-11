@@ -25,6 +25,7 @@ export const MODULES: ModuleDefinition[] = [
   { key: 'departments', label: 'Departments', description: 'Departments and care teams (attending doctor and nurse).' },
   { key: 'patientCare', label: 'Care Note Templates', description: 'Structured templates for care notes.' },
   { key: 'medicalTests', label: 'Medical Tests', description: 'Managing the tests offered and their prices.' },
+  { key: 'quickVisits', label: 'Quick Visits & Camps', description: 'A fast check-up (vitals, ECG, a few tests) for outpatients and at camps, without full registration; camp follow-up leads.' },
   { key: 'labRequests', label: 'Lab Requests', description: 'Doctors request tests on the patient page; lab technicians record the results and bill them.' },
   { key: 'pharmacyOrders', label: 'Pharmacy Orders', description: 'Doctors send medicines to the pharmacy from the patient page; pharmacists dispense and bill them.', requires: ['medications', 'billing'] },
   { key: 'medications', label: 'Pharmacy', description: 'Medicines the pharmacy sells; "Add Medication" on care notes.' },

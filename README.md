@@ -326,6 +326,15 @@ database enforces the same rules with row level security.
 - Re-run `supabase/migrations/20261016000000_seva_schema.sql` on each hospital's database to add the new tables and views.
 - Do not record the same purchase both as a Vendor Bill and as a Pharmacy payment with medicine lines: both add stock.
 
+### Quick visits and camps
+
+- **Quick Visit** (Patients, and a button on the dashboard): one screen for a fast check-up without full registration, in the hospital (*Outpatient*) or at a *Camp*. It takes name, age, gender and mobile; vitals (BP, pulse, temperature, SpO₂, weight, height, sugar) with out-of-range flags and BMI; the ECG result, notes and photo of the strip; tests ticked from the price list (cardiac tests such as ECG, lipid profile, echo and TMT are shown first); notes, advice and follow-up. **Save & next** clears the form for the next person; **Save & print** gives a one-page slip.
+- **Camps** (Patients): a camp has a name, date and place. Camp visits are free by default; outpatient visits total the ticked tests, and the fee can be changed either way.
+- **Leads:** each visit records whether the person agreed to be contacted and a lead status (New, Called, Booked, Not interested). The list filters by camp, type, flagged readings and follow-up, and exports to CSV.
+- **Admit later:** the register-patient button on a visit opens the patient form with the name, gender and mobile number filled in, and links the visit to the new patient.
+- Recording needs the person's consent (a tick on the form); the time is stamped by the database. A person cannot be entered twice on the same day for the same camp (same name and mobile).
+- Switch it off under Hospital Profile → Menus and features (*Quick Visits & Camps*). Re-run the schema file on each hospital's database to add the `camps` and `quick_visits` tables. Working without internet at a camp is not built yet.
+
 ## Online payment providers (future)
 
 The app is ready for an online payment provider such as Razorpay, PhonePe or Cashfree, so bills

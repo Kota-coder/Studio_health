@@ -23,7 +23,7 @@ import { useT } from '@/components/language-provider';
 import { useStaff } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { isAadhaarCard, maskAadhaarNumber } from '@/lib/aadhaar';
-import { patients as patientsRepo, referringDoctors as referringDoctorsRepo, type PatientFields } from '@/lib/data';
+import { patients as patientsRepo, quickVisits as quickVisitsRepo, referringDoctors as referringDoctorsRepo, type PatientFields } from '@/lib/data';
 import { formatDate, patientDisplayId } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
 import { cn } from '@/lib/utils';
@@ -84,6 +84,8 @@ export default function RegisterPatientPage() {
   const currentUser = useStaff();
 
   const editParam = searchParams.get('editPatientId');
+  // ?quickVisitId=qv_3 registers a quick visit's person as a patient, with what was already entered.
+  const quickVisitId = searchParams.get('quickVisitId');
   const editingId = editParam ? parseInt(editParam, 10) : null;
 
   const [form, setForm] = useState<FormFields>(EMPTY_FORM);
@@ -114,6 +116,20 @@ export default function RegisterPatientPage() {
       setPatientPhotos([]);
       setConsentGiven(false);
       setReferredDoctorId(''); setReasonForVisit(''); setAdmissionCondition(''); setObservations(''); setObservationFiles([]); setAdmissionDate(undefined);
+      if (quickVisitId) {
+        quickVisitsRepo.get(quickVisitId).then(visit => {
+          if (!visit) return;
+          const [first, ...rest] = visit.name.trim().split(/\s+/);
+          setForm(prev => ({
+            ...prev, firstName: first ?? '', lastName: rest.join(' '), mobileNumber: visit.mobileNumber ?? '',
+            gender: GENDER_OPTIONS.includes(visit.gender ?? '') ? visit.gender! : prev.gender,
+            patientType: 'Outpatient',
+          }));
+          setReasonForVisit(visit.notes ?? '');
+          toast({ title: 'Details filled in from the quick visit', description: `Add the date of birth and ID, then save.${visit.age != null ? ` (Age was ${visit.age}.)` : ''}` });
+        }).catch(() => {}).finally(() => setIsLoading(false));
+        return;
+      }
       setIsLoading(false);
       return;
     }
@@ -152,7 +168,7 @@ export default function RegisterPatientPage() {
       console.error("Error loading patient:", error);
       toast({ title: "Error", description: "Could not load patient.", variant: "destructive" });
     }).finally(() => setIsLoading(false));
-  }, [editingId, router, toast]);
+  }, [editingId, quickVisitId, router, toast]);
 
   // Sets a field and clears its error.
   const set = <K extends keyof FormFields>(field: K, value: FormFields[K], error = '') => {
@@ -254,6 +270,7 @@ export default function RegisterPatientPage() {
           consentRecordedByStaffId: currentUser.id,
         } as Parameters<typeof patientsRepo.create>[0], { actionType: "Patient Registered", details: `New patient ${name} registered${hasAdmission ? `. Admission reason: ${reasonForVisit}` : ''}.` });
         id = newPatient.id;
+        if (quickVisitId) await quickVisitsRepo.update(quickVisitId, { convertedPatientId: id }).catch(() => {});
         // Images are filed under the patient's ID, which only exists after the insert.
         const images = await uploadPatientImages(id);
         const files = hasAdmission ? await uploadNewImages(observationFiles, `patients/${id}/admission`) : [];
