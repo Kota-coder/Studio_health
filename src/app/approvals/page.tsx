@@ -78,7 +78,7 @@ export default function ApprovalsPage() {
                 <Badge variant="outline">{t(billCategoryLabel(bill.billCategory))}</Badge>
               </CardTitle>
               <CardDescription>
-                {t('Asked by {name}', { name: bill.processedByStaffName ?? '—' })} · {date(bill.createdAt, 'd MMM yyyy, HH:mm')} · {t('ID')} {patientDisplayId(bill.patientId)}
+                {t('Asked by {name}', { name: bill.processedByStaffName ?? '—' })} · {date(bill.createdAt, 'd MMM yyyy, HH:mm')} · {t('ID')} {bill.patientId != null ? patientDisplayId(bill.patientId) : '—'}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-sm">

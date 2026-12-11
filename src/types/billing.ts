@@ -26,13 +26,14 @@ export interface BillItemBatch {
 export type PaymentMethod = string;
 export type PaymentStatus = "Paid" | "Unpaid" | "Partially Paid" | "Cancelled"; // Changed "Pending" to "Cancelled"
 export type BillType = "Pharmacy" | "Treatment" | "";
-// The kind of bill, which decides its billing code: PHA, LAB, RAD or TRT.
+// The kind of bill, which decides its billing code: PHA, LAB, RAD, BED, VIS (a quick visit) or TRT.
 export type DiscountStatus = "None" | "Pending" | "Approved" | "Rejected";
-export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment" | "Room";
+export type BillCategory = "Pharmacy" | "Lab" | "Radiology" | "Treatment" | "Room" | "Visit";
 
 export interface Bill {
   id: string; // Unique bill ID (e.g., BILL-001)
-  patientId: number;
+  patientId: number | null; // empty for the bill of a quick visit by someone who is not a registered patient
+  quickVisitId?: string | null; // the quick visit this bill was made from; its fee and payment follow the visit
   patientName: string; // Denormalized for easier display
   billDate: string; // ISO string or dd/MM/yyyy
   billType: BillType;

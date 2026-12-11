@@ -122,7 +122,13 @@ export default function BillingForm() {
           return;
         }
         const bill = await billsRepo.get(billIdToEdit);
-        if (bill) setPatients(await patientsRepo.listNames([bill.patientId]));
+        if (bill?.quickVisitId) {
+          // Its fee and payment belong to the quick visit; the Billing list opens it in a small panel instead.
+          toast({ title: t('This bill is from a quick visit'), description: t('Change its fee on the visit. Take the payment from the Billing list.') });
+          router.replace('/billing');
+          return;
+        }
+        if (bill?.patientId != null) setPatients(await patientsRepo.listNames([bill.patientId]));
         if (cancelled) return;
         if (!bill) {
           toast({ title: 'Bill not found', variant: 'destructive' });
@@ -133,7 +139,7 @@ export default function BillingForm() {
         setBillCategory(bill.billCategory && bill.billCategory !== 'Pharmacy' ? bill.billCategory : 'Treatment');
         setBillingCode(bill.billingCode ?? '');
         setIsBillTypeSelected(true);
-        setSelectedPatientId(String(bill.patientId));
+        setSelectedPatientId(bill.patientId != null ? String(bill.patientId) : '');
         setPaymentMethod(bill.paymentMethod);
         setProcessedById(bill.processedByStaffId ? String(bill.processedByStaffId) : '');
         setProcessedByName(bill.processedByStaffName ?? null);

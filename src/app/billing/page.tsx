@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from '@/components/app-link';
-import { BedDouble, CreditCard, Download, Eye, Microscope, Pill, PlusCircle, Printer, ScanLine, Search, Stethoscope, Trash2 } from 'lucide-react';
+import { BedDouble, CreditCard, Download, Eye, HeartPulse, Microscope, Pill, PlusCircle, Printer, ScanLine, Search, Stethoscope, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
@@ -16,13 +17,14 @@ import { DEFAULT_DATE_FILTER, DateRangeFilter, dateFilterRange, describeDateFilt
 import { useFormat, useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { usePaymentMethods } from '@/hooks/use-payment-methods';
-import { bills as billsRepo, staff as staffRepo } from '@/lib/data';
+import { bills as billsRepo, quickVisits as visitsRepo, staff as staffRepo } from '@/lib/data';
 import { downloadCsv, csvFilename } from '@/lib/csv';
 import { DMY, formatDate, formatINR } from '@/lib/format';
 import { billCategoryLabel } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill, PaymentStatus } from '@/types/billing';
 import type { StaffMember } from '@/types/staff';
+import { methodChoices } from '@/types/paymentMethod';
 
 const STATUSES: PaymentStatus[] = ['Paid', 'Unpaid', 'Partially Paid', 'Cancelled'];
 
@@ -54,6 +56,26 @@ export default function BillingPage() {
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [codeSearch, setCodeSearch] = useState('');
   const [finding, setFinding] = useState(false);
+  // The bill of a quick visit: its fee and payment are kept on the visit, so it opens here instead of the bill form.
+  const [visitBill, setVisitBill] = useState<Bill | null>(null);
+  const [visitMethod, setVisitMethod] = useState('');
+  const [visitBusy, setVisitBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  const openVisitBill = (bill: Bill) => { setVisitMethod(bill.paymentMethod || methodChoices(methodOptions, 'Bills')[0] || ''); setVisitBill(bill); };
+  const setVisitPaid = async (paid: boolean) => {
+    if (!visitBill?.quickVisitId) return;
+    if (paid && !visitMethod) { toast({ title: t('Choose the payment method'), variant: 'destructive' }); return; }
+    setVisitBusy(true);
+    try {
+      await visitsRepo.update(visitBill.quickVisitId, { feePaid: paid, feePaymentMethod: paid ? visitMethod : '' });
+      toast({ title: paid ? t('Marked as paid') : t('Marked as unpaid'), description: visitBill.billingCode });
+      setVisitBill(null);
+      setReload(n => n + 1);
+    } catch (error) {
+      toast({ title: t('Error'), description: error instanceof Error ? error.message : t('Could not update the payment.'), variant: 'destructive' });
+    } finally { setVisitBusy(false); }
+  };
 
   // Finds a bill by its billing code (e.g. PHA-00012) whatever its date, and opens it.
   const findByCode = async (e: React.FormEvent) => {
@@ -62,7 +84,8 @@ export default function BillingPage() {
     setFinding(true);
     try {
       const bill = await billsRepo.findByCode(codeSearch);
-      if (bill) router.push(`/billing/form?billId=${bill.id}`);
+      if (bill?.quickVisitId) openVisitBill(bill);
+      else if (bill) router.push(`/billing/form?billId=${bill.id}`);
       else toast({ title: t('No bill with that code'), description: t('Check the code, e.g. PHA-00012, LAB-00003, RAD-00001 or TRT-00007.'), variant: 'destructive' });
     } catch {
       toast({ title: t('Could not look up the code'), variant: 'destructive' });
@@ -92,7 +115,7 @@ export default function BillingPage() {
       })
       .finally(() => { if (live) setIsFiltering(false); });
     return () => { live = false; };
-  }, [toast, t, dateFilter, filterStatus, filterMethod, filterProcessedBy]);
+  }, [toast, t, dateFilter, filterStatus, filterMethod, filterProcessedBy, reload]);
 
   const filteredBills = useMemo(() => {
     const term = searchTerm.toLowerCase();
@@ -110,7 +133,7 @@ export default function BillingPage() {
     downloadCsv([
       ['Billing Code', 'Bill ID', 'Patient ID', 'Patient Name', 'Bill Date', 'Bill Type', 'Bill Category', 'Discount', 'Total Amount', 'Payment Method', 'Payment Status', 'Payment Date', 'Processed By', 'Notes', 'Created At'],
       ...filteredBills.map(bill => [
-        bill.billingCode || '', bill.id, bill.patientId, bill.patientName, day(bill.billDate), bill.billType || 'N/A', billCategoryLabel(bill.billCategory),
+        bill.billingCode || '', bill.id, bill.patientId ?? '', bill.patientName, day(bill.billDate), bill.billType || 'N/A', billCategoryLabel(bill.billCategory),
         (bill.discountAmount ?? 0).toFixed(2), bill.totalAmount.toFixed(2), bill.paymentMethod || 'N/A', bill.paymentStatus || 'N/A',
         bill.paymentStatus === 'Paid' ? day(bill.paymentDate) : '',
         bill.processedByStaffName || '', bill.notes || '', day(bill.createdAt),
@@ -244,6 +267,7 @@ export default function BillingPage() {
                       {bill.billCategory === 'Lab' && <Microscope className="mr-1 inline-block h-4 w-4 text-purple-600" />}
                       {bill.billCategory === 'Room' && <BedDouble className="mr-1 inline-block h-4 w-4 text-rose-600" />}
                       {bill.billCategory === 'Radiology' && <ScanLine className="mr-1 inline-block h-4 w-4 text-sky-600" />}
+                      {bill.billCategory === 'Visit' && <HeartPulse className="mr-1 inline-block h-4 w-4 text-orange-600" />}
                       {(bill.billCategory === 'Treatment' || (!bill.billCategory && bill.billType === 'Treatment')) && <Stethoscope className="mr-1 inline-block h-4 w-4 text-blue-600" />}
                       {bill.billCategory ? t(billCategoryLabel(bill.billCategory)) : bill.billType ? t(bill.billType) : '—'}
                     </TableCell>
@@ -266,13 +290,17 @@ export default function BillingPage() {
                     <TableCell className="hidden md:table-cell">{bill.paymentMethod || '—'}</TableCell>
                     <TableCell className="hidden xl:table-cell">{bill.processedByStaffName || '—'}</TableCell>
                     <TableCell className="space-x-1 whitespace-nowrap text-right sm:space-x-2">
-                      <Button variant="outline" size="sm" asChild aria-label={`View or edit ${bill.id}`}>
-                        <Link href={`/billing/form?billId=${bill.id}`}><Eye className="h-4 w-4" /></Link>
-                      </Button>
+                      {bill.quickVisitId ? (
+                        <Button variant="outline" size="sm" aria-label={`${t('View')} ${bill.billingCode ?? bill.id}`} onClick={() => openVisitBill(bill)}><Eye className="h-4 w-4" /></Button>
+                      ) : (
+                        <Button variant="outline" size="sm" asChild aria-label={`View or edit ${bill.id}`}>
+                          <Link href={`/billing/form?billId=${bill.id}`}><Eye className="h-4 w-4" /></Link>
+                        </Button>
+                      )}
                       <Button variant="outline" size="sm" asChild aria-label={`Print ${bill.id}`} title={bill.paymentStatus === 'Paid' ? 'Print receipt' : 'Print bill'}>
                         <Link href={`/billing/print?billId=${bill.id}`}><Printer className="h-4 w-4" /></Link>
                       </Button>
-                      {bill.paymentStatus === 'Unpaid' && (
+                      {bill.paymentStatus === 'Unpaid' && !bill.quickVisitId && (
                         <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10" onClick={() => deleteBill(bill)} aria-label={`Delete ${bill.id}`}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
@@ -285,6 +313,40 @@ export default function BillingPage() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={!!visitBill} onOpenChange={o => { if (!o) setVisitBill(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{visitBill?.billingCode} · {visitBill?.patientName}</DialogTitle>
+            <DialogDescription>{t('The bill of a quick visit. Its fee is changed on the visit; the payment can be taken here or on the visit.')}</DialogDescription>
+          </DialogHeader>
+          {visitBill && (
+            <div className="grid gap-3">
+              <ul className="divide-y rounded-md border text-sm">
+                {visitBill.items?.length ? visitBill.items.map(item => (
+                  <li key={item.id} className="flex justify-between gap-3 px-3 py-2"><span className="min-w-0 break-words">{item.description}</span><span className="whitespace-nowrap">{formatINR(item.total)}</span></li>
+                )) : <li className="px-3 py-2 text-muted-foreground">{t('Check-up fee')}</li>}
+                <li className="flex justify-between px-3 py-2 font-semibold"><span>{t('Total')}</span><span>{formatINR(visitBill.totalAmount)}</span></li>
+              </ul>
+              <p className="text-sm">{t('Status')}: <strong className={STATUS_COLORS[visitBill.paymentStatus]}>{visitBill.paymentStatus ? t(visitBill.paymentStatus) : '—'}</strong>{visitBill.paymentStatus === 'Paid' && visitBill.paymentMethod ? ` · ${visitBill.paymentMethod}` : ''}</p>
+              {visitBill.paymentStatus === 'Unpaid' && (
+                <div>
+                  <Label htmlFor="visitMethod">{t('Payment method')}</Label>
+                  <Select value={visitMethod} onValueChange={setVisitMethod}>
+                    <SelectTrigger id="visitMethod"><SelectValue placeholder={t('Choose the payment method')} /></SelectTrigger>
+                    <SelectContent>{methodChoices(methodOptions, 'Bills').map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" asChild><Link href={`/billing/print?billId=${visitBill?.id}`}><Printer className="mr-2 h-4 w-4" /> {visitBill?.paymentStatus === 'Paid' ? t('Receipt') : t('Print bill')}</Link></Button>
+            {visitBill?.paymentStatus === 'Unpaid' && <Button disabled={visitBusy} onClick={() => setVisitPaid(true)}>{visitBusy ? t('Saving...') : t('Mark as paid')}</Button>}
+            {visitBill?.paymentStatus === 'Paid' && <Button variant="outline" disabled={visitBusy} onClick={() => setVisitPaid(false)}>{t('Mark as unpaid')}</Button>}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PageBody>
   );
 }

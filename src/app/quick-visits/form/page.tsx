@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { differenceInMonths, differenceInYears, format, isValid, parseISO } from 'date-fns';
-import { HeartPulse, Printer, Save, SkipForward } from 'lucide-react';
+import { ChevronDown, ClipboardList, HeartPulse, Printer, Save, SkipForward } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,12 +16,17 @@ import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { ImageAttachments } from '@/components/registration/image-attachments';
 import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
 import { PatientMatchList } from '@/components/quick-visit-link';
+import { TemplateFields, templateFindings, type TemplateValue } from '@/components/template-fields';
+import { loadTreatmentTemplates } from '@/components/patient/use-load-once';
+import { useStaff } from '@/context/AuthContext';
+import type { TreatmentTemplate } from '@/config/treatmentTemplates';
+import { methodChoices } from '@/types/paymentMethod';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { camps as campsRepo, patients as patientsRepo, quickVisits as visitsRepo, testCatalog, vitalTemplates as templatesRepo, vitalTypes as vitalsRepo, type PatientMatch } from '@/lib/data';
+import { camps as campsRepo, patients as patientsRepo, paymentMethods as paymentMethodsRepo, quickVisits as visitsRepo, staff as staffRepo, testCatalog, vitalTemplates as templatesRepo, vitalTypes as vitalsRepo, type PatientMatch } from '@/lib/data';
 import { formatINR, patientDisplayId } from '@/lib/format';
 import { enqueue, offlineSupported } from '@/lib/offline/queue';
-import { isNetworkError, loadRefData, saveRefData } from '@/lib/offline/refdata';
+import { isNetworkError, loadRefData, saveRefData, type RefData, type TeamMember } from '@/lib/offline/refdata';
 import { sellingPriceOf } from '@/lib/pricing';
 import { uploadNewImages } from '@/lib/storage';
 import { bmi, isCardiacTest, vitalFlags } from '@/lib/vitals';
@@ -53,6 +58,12 @@ const VITALS: Array<[string, keyof Fields, string, number, number]> = [
 // Which template key each vital field belongs to (blood pressure is two fields).
 const TEMPLATE_KEY: Partial<Record<keyof Fields, string>> = { sys: 'bp', dia: 'bp', pulse: 'pulse', temp: 'temperature', spo2: 'spo2', weight: 'weight', height: 'height', sugar: 'sugar' };
 const LAST_TEMPLATE_KEY = 'seva.quickVisit.template';
+// What this device used last (the team, the payment method, the care note template for each test), so a camp
+// that runs all day with the same people and the same tests does not pick them again for every person.
+const memory = {
+  read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(`seva.quickVisit.${key}`) ?? 'null') ?? fallback; } catch { return fallback; } },
+  write(key: string, value: unknown) { try { localStorage.setItem(`seva.quickVisit.${key}`, JSON.stringify(value)); } catch { /* storage blocked */ } },
+};
 const lastTemplate = () => { try { return localStorage.getItem(LAST_TEMPLATE_KEY) ?? ''; } catch { return ''; } };
 
 // One screen for a quick check-up, in the hospital (Outpatient) or at a camp: who, vitals, ECG,
@@ -81,6 +92,15 @@ export default function QuickVisitFormPage() {
   // The vitals template picked for this visit ('' = every vital), and the ones that can be picked.
   const [templates, setTemplates] = useState<VitalTemplate[]>([]);
   const [templateId, setTemplateId] = useState('');
+  const currentUser = useStaff();
+  // Who saw the person and who helped; the care note templates for a test's findings; how the fee was paid.
+  const [team, setTeam] = useState<TeamMember[]>([]);
+  const [doctorId, setDoctorId] = useState('');
+  const [assistIds, setAssistIds] = useState<number[]>([]);
+  const [careTemplates, setCareTemplates] = useState<TreatmentTemplate[]>([]);
+  const [openTests, setOpenTests] = useState<string[]>([]);
+  const [payOptions, setPayOptions] = useState<string[]>([]);
+  const [payMethod, setPayMethod] = useState('');
   const [extra, setExtra] = useState<Record<string, string>>({});
   const [existing, setExisting] = useState<QuickVisit | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,20 +117,45 @@ export default function QuickVisitFormPage() {
     const load = async () => {
       // No connection: don't wait for the database client to give up, use what was saved.
       const offlineData = !editId && !navigator.onLine ? loadRefData() : null;
-      if (offlineData) return [offlineData.camps, offlineData.tests, null, offlineData.vitals ?? [], offlineData.templates ?? []] as const;
+      const fromDevice = (d: RefData) => ({ c: d.camps, tests: d.tests, visit: null as QuickVisit | null, vitals: d.vitals ?? [], tpls: d.templates ?? [], care: d.careTemplates ?? [], team: d.team ?? [], methods: d.payMethods ?? [] });
+      if (offlineData) return fromDevice(offlineData);
       try {
-        const [c, tests, visit, vitals, tpls] = await Promise.all([campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null), vitalsRepo.list(), templatesRepo.list()]);
-        saveRefData(c, tests, vitals, tpls);
-        return [c, tests, visit, vitals, tpls] as const;
+        const [c, tests, visit, vitals, tpls, care, members, methods] = await Promise.all([
+          campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null), vitalsRepo.list(), templatesRepo.list(),
+          loadTreatmentTemplates(), staffRepo.list(), paymentMethodsRepo.list(),
+        ]);
+        const teamList: TeamMember[] = members.map(m => ({ id: m.id, name: m.name, role: m.role }));
+        const careList = care.filter(x => x.id !== 'none');
+        const methodNames = methodChoices(methods, 'Bills');
+        saveRefData(c, tests, { vitals, templates: tpls, careTemplates: careList, team: teamList, payMethods: methodNames });
+        return { c, tests, visit, vitals, tpls, care: careList, team: teamList, methods: methodNames };
       } catch (error) {
         const saved = !editId && isNetworkError(error) ? loadRefData() : null;
         if (!saved) throw error;
-        return [saved.camps, saved.tests, null, saved.vitals ?? [], saved.templates ?? []] as const;
+        return fromDevice(saved);
       }
     };
     load()
-      .then(([c, tests, visit, vitals, tpls]) => {
+      .then(({ c, tests, visit, vitals, tpls, care, team: members, methods }) => {
         setVitalList(vitals.filter(v => v.active));
+        setCareTemplates(care);
+        setTeam(members);
+        setPayOptions(methods);
+        // The people: an edited visit keeps its own; otherwise a doctor signed in is the doctor, else the one
+        // used last on this device, and the helpers are the ones used last (or the person signed in).
+        const known = new Set(members.map(m => m.id));
+        if (visit) {
+          setDoctorId(visit.doctorStaffId != null ? String(visit.doctorStaffId) : '');
+          setAssistIds(visit.assistingStaffIds ?? []);
+        } else {
+          const last = memory.read<{ doctor: number | null; assist: number[] | null }>('team', { doctor: null, assist: null });
+          const doctor = currentUser.role === 'Doctor' ? currentUser.id : last.doctor != null && known.has(last.doctor) ? last.doctor : null;
+          setDoctorId(doctor != null ? String(doctor) : '');
+          const helpers = (last.assist ?? (currentUser.role === 'Doctor' ? [] : [currentUser.id])).filter(id => known.has(id) && id !== doctor);
+          setAssistIds(helpers);
+        }
+        const remembered = memory.read<string>('payMethod', '');
+        setPayMethod(visit?.feePaymentMethod || (methods.includes(remembered) ? remembered : methods[0] ?? ''));
         const activeTemplates = tpls.filter(x => x.active);
         setTemplates(activeTemplates);
         // Start from the edited visit's template, else the camp's own, else the one used last on this device.
@@ -138,7 +183,7 @@ export default function QuickVisitFormPage() {
       })
       .catch(error => toast({ title: t('Error'), description: isNetworkError(error) ? t('Open this screen once with internet first, so the camps and test prices can be kept for offline use.') : t('Could not load the form.'), variant: 'destructive' }))
       .finally(() => setLoading(false));
-  }, [editId, params, router, toast, t]);
+  }, [editId, params, router, toast, t, currentUser]);
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setF(prev => ({ ...prev, [key]: value }));
 
@@ -162,7 +207,19 @@ export default function QuickVisitFormPage() {
   }, [visitType, testsTotal, feeTouched]);
 
   const toggleTest = (item: MedicalTestCatalogItem) =>
-    setChosen(prev => prev.some(x => x.testId === item.id) ? prev.filter(x => x.testId !== item.id) : [...prev, { testId: item.id, name: item.name, price: sellingPriceOf(item) }]);
+    setChosen(prev => {
+      if (prev.some(x => x.testId === item.id)) return prev.filter(x => x.testId !== item.id);
+      // A test that always uses the same care note template gets it again without choosing.
+      const last = memory.read<Record<string, string>>('testTemplates', {})[item.id];
+      return [...prev, { testId: item.id, name: item.name, price: sellingPriceOf(item), ...(last && careTemplates.some(c => c.id === last) ? { templateId: last } : {}) }];
+    });
+  const patchTest = (testId: string, patch: Partial<QuickVisitTest>) => setChosen(prev => prev.map(x => x.testId === testId ? { ...x, ...patch } : x));
+  const pickFindingsTemplate = (testId: string, id: string) => {
+    patchTest(testId, { templateId: id === 'none' ? undefined : id, templateFieldsData: {} });
+    memory.write('testTemplates', { ...memory.read<Record<string, string>>('testTemplates', {}), [testId]: id === 'none' ? '' : id });
+  };
+  const doctorOptions = useMemo(() => team.filter(m => m.role === 'Doctor'), [team]);
+  const helperOptions = useMemo(() => team.filter(m => String(m.id) !== doctorId), [team, doctorId]);
 
   const cardiac = useMemo(() => catalog.filter(x => isCardiacTest(x.name, x.category)), [catalog]);
   const others = useMemo(() => {
@@ -209,6 +266,7 @@ export default function QuickVisitFormPage() {
     if (f.mobile.trim() && !/^[0-9\s\-()+]{10,15}$/.test(f.mobile.trim())) problems.push(t('Enter a valid mobile number.'));
     if (f.contactConsent && !f.mobile.trim()) problems.push(t('A mobile number is needed to contact this person.'));
     if (visitType === 'Camp' && !campId) problems.push(t('Choose the camp.'));
+    if ((num(fee) ?? 0) > 0 && feePaid && payOptions.length > 0 && !payMethod) problems.push(t('Choose the payment method'));
     for (const [label, key, , min, max] of VITALS) {
       const v = num(f[key] as string);
       if (v !== null && (Number.isNaN(v) || v < min || v > max)) problems.push(t('{name} should be between {min} and {max}.', { name: t(label), min, max }));
@@ -230,17 +288,30 @@ export default function QuickVisitFormPage() {
       ...(existing?.customVitals ?? []).filter(c => !vitalList.some(v => v.id === c.id)),
       ...vitalList.flatMap(v => { const n = num(extra[v.id] ?? ''); return n === null || Number.isNaN(n) ? [] : [{ id: v.id, name: v.name, unit: v.unit, value: n }]; }),
     ];
+    const doctor = team.find(m => String(m.id) === doctorId) ?? (existing?.doctorStaffId != null && String(existing.doctorStaffId) === doctorId ? { id: existing.doctorStaffId, name: existing.doctorName ?? '' } : null);
+    const helpers = assistIds.map(id => team.find(m => m.id === id) ?? (existing?.assistingStaffIds ?? []).map((sid, i) => ({ id: sid, name: existing?.assistingStaffNames?.[i] ?? '' })).find(m => m.id === id)).filter((m): m is { id: number; name: string } => !!m);
+    // Findings: label/value pairs next to the template that was used, so the slip and the export need no template.
+    const withFindings: QuickVisitTest[] = chosen.map(x => {
+      const tpl = careTemplates.find(c => c.id === x.templateId);
+      if (!tpl) return { testId: x.testId, name: x.name, price: x.price };
+      return { ...x, templateName: tpl.name, findings: templateFindings(tpl.careNoteFields, (x.templateFieldsData ?? {}) as Record<string, TemplateValue>) };
+    });
     const build = (attachments: string[]): Omit<QuickVisit, 'id'> => ({
       campId: visitType === 'Camp' ? campId : null, visitType, visitDate, name: f.name.trim(),
       dateOfBirth: f.dob || null, age: ageFromDob ?? num(f.age), gender: f.gender || '', mobileNumber: f.mobile.trim(),
       bpSystolic: num(f.sys), bpDiastolic: num(f.dia), pulse: num(f.pulse), temperatureF: num(f.temp), spo2: num(f.spo2),
       weightKg: num(f.weight), heightCm: num(f.height), bloodSugar: num(f.sugar), sugarType: num(f.sugar) === null ? '' : f.sugarType,
-      ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: chosen, notes: f.notes.trim(), advice: f.advice.trim(),
+      ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: withFindings, notes: f.notes.trim(), advice: f.advice.trim(),
       followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
       customVitals, vitalTemplateId: templateId || null,
+      doctorStaffId: doctor?.id ?? null, doctorName: doctor?.name ?? '',
+      assistingStaffIds: helpers.map(m => m.id), assistingStaffNames: helpers.map(m => m.name),
       attachments, fee: num(fee) ?? 0, feePaid: (num(fee) ?? 0) > 0 && feePaid,
+      feePaymentMethod: (num(fee) ?? 0) > 0 && feePaid ? payMethod : '',
       convertedPatientId: link?.id ?? null, patientAlreadyRegistered: link ? (existing?.convertedPatientId === link.id ? !!existing.patientAlreadyRegistered : true) : false,
     });
+    memory.write('team', { doctor: doctor?.id ?? null, assist: helpers.map(m => m.id) });
+    if ((num(fee) ?? 0) > 0 && feePaid && payMethod) memory.write('payMethod', payMethod);
     const clearForNext = () => {
       setF(EMPTY); setExtra({}); setLink(null); setMatches([]);
       setEcgImages([]); setChosen([]); setTestSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
@@ -374,6 +445,38 @@ export default function QuickVisitFormPage() {
         </CardContent>
       </Card>
 
+      {team.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3"><CardTitle className="text-base">{t('Seen by')}</CardTitle></CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="max-w-sm">
+              <Label>{t('Doctor')}</Label>
+              <Select value={doctorId || 'none'} onValueChange={v => { setDoctorId(v === 'none' ? '' : v); setAssistIds(ids => ids.filter(id => String(id) !== v)); }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t('Not recorded')}</SelectItem>
+                  {doctorOptions.map(m => <SelectItem key={m.id} value={String(m.id)}>{m.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>{t('Staff who helped')}</Label>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {helperOptions.map(m => {
+                  const on = assistIds.includes(m.id);
+                  return (
+                    <Button key={m.id} type="button" size="sm" aria-pressed={on} variant={on ? 'default' : 'outline'}
+                      onClick={() => setAssistIds(ids => ids.includes(m.id) ? ids.filter(id => id !== m.id) : [...ids, m.id])}>
+                      {m.name} <span className="ml-1 text-xs opacity-80">{t(m.role)}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="flex flex-col gap-2 space-y-0 pb-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle className="text-base">{t('Vitals')}</CardTitle>
@@ -474,6 +577,43 @@ export default function QuickVisitFormPage() {
             {chosen.length > 0 && (
               <p className="mt-2 text-sm text-muted-foreground">{t('Chosen')}: {chosen.map(x => x.name).join(', ')} · {formatINR(testsTotal, { whole: true })}</p>
             )}
+            {careTemplates.length > 0 && chosen.length > 0 && (
+              <div className="mt-3 grid gap-2">
+                {chosen.map(x => {
+                  const tpl = careTemplates.find(c => c.id === x.templateId);
+                  const open = openTests.includes(x.testId) || !!tpl;
+                  return (
+                    <div key={x.testId} className="rounded-md border p-3">
+                      <button type="button" className="flex w-full items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open}
+                        onClick={() => setOpenTests(o => o.includes(x.testId) ? o.filter(id => id !== x.testId) : [...o, x.testId])}>
+                        <span className="flex min-w-0 items-center gap-2"><ClipboardList className="h-4 w-4 shrink-0" /> <span className="truncate">{x.name}</span>{tpl && <span className="shrink-0 text-xs font-normal text-muted-foreground">· {tpl.name}</span>}</span>
+                        <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+                      </button>
+                      {open && (
+                        <div className="mt-3 grid gap-3">
+                          <div className="max-w-sm">
+                            <Label>{t('Findings template')}</Label>
+                            <Select value={x.templateId || 'none'} onValueChange={v => pickFindingsTemplate(x.testId, v)}>
+                              <SelectTrigger><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="none">{t('No template')}</SelectItem>
+                                {careTemplates.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          {tpl && (
+                            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                              <TemplateFields fields={tpl.careNoteFields} values={(x.templateFieldsData ?? {}) as Record<string, TemplateValue>} showRequired={false}
+                                idPrefix={`qvf-${x.testId}`} onChange={(fieldId, value) => patchTest(x.testId, { templateFieldsData: { ...(x.templateFieldsData ?? {}), [fieldId]: value as string | number } })} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -511,6 +651,15 @@ export default function QuickVisitFormPage() {
                   <Label htmlFor="qvPaid">{t('Paid')}</Label>
                 </div>
               </div>
+              {feePaid && (num(fee) ?? 0) > 0 && payOptions.length > 0 && (
+                <div className="mt-2 max-w-xs">
+                  <Label>{t('Payment method')}</Label>
+                  <Select value={payMethod} onValueChange={setPayMethod}>
+                    <SelectTrigger><SelectValue placeholder={t('Choose the payment method')} /></SelectTrigger>
+                    <SelectContent>{payOptions.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
           </div>
           <div className="grid gap-3 rounded-md border p-3">

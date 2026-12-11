@@ -80,14 +80,16 @@ function QuickVisitsList() {
   };
 
   const exportCsv = () => downloadCsv([
-    ['Date', 'Type', 'Camp', 'Name', 'Date of birth', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Other vitals', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Admitted as patient', 'Recorded by'],
+    ['Date', 'Type', 'Camp', 'Name', 'Date of birth', 'Age', 'Gender', 'Mobile', 'BP', 'Pulse', 'Temp F', 'SpO2', 'Weight kg', 'Height cm', 'Sugar', 'Sugar type', 'ECG', 'ECG notes', 'Tests', 'Flags', 'Other vitals', 'Notes', 'Advice', 'Follow-up', 'Follow-up note', 'Lead status', 'OK to contact', 'Fee', 'Fee paid', 'Payment method', 'Admitted as patient', 'Doctor', 'Assisted by', 'Findings', 'Recorded by'],
     ...rows.map(v => [
       v.visitDate, v.visitType, v.campId ? campName.get(v.campId) ?? '' : '', v.name, v.dateOfBirth ?? '', v.age ?? '', v.gender ?? '', v.mobileNumber ?? '',
       v.bpSystolic != null && v.bpDiastolic != null ? `${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse ?? '', v.temperatureF ?? '', v.spo2 ?? '', v.weightKg ?? '', v.heightCm ?? '',
       v.bloodSugar ?? '', v.sugarType ?? '', v.ecgResult, v.ecgNotes ?? '', v.tests.map(x => x.name).join('; '), vitalFlags(v).map(x => x.label).join('; '),
       (v.customVitals ?? []).map(c => `${c.name} ${c.value}${c.unit ? ` ${c.unit}` : ''}`).join('; '),
-      v.notes ?? '', v.advice ?? '', v.followUp ? 'Yes' : 'No', v.followUpNote ?? '', v.leadStatus, v.contactConsent ? 'Yes' : 'No', v.fee, v.feePaid ? 'Yes' : 'No',
-      v.convertedPatientId ?? '', v.createdByStaffName ?? '',
+      v.notes ?? '', v.advice ?? '', v.followUp ? 'Yes' : 'No', v.followUpNote ?? '', v.leadStatus, v.contactConsent ? 'Yes' : 'No', v.fee, v.feePaid ? 'Yes' : 'No', v.feePaymentMethod ?? '',
+      v.convertedPatientId ?? '', v.doctorName ?? '', (v.assistingStaffNames ?? []).join('; '),
+      v.tests.filter(x => (x.findings ?? []).length > 0).map(x => `${x.name}: ${(x.findings ?? []).map(fd => `${fd.label} ${fd.value}`).join(', ')}`).join(' | '),
+      v.createdByStaffName ?? '',
     ]),
   ], csvFilename('quick_visits'));
 
@@ -170,7 +172,7 @@ function QuickVisitsList() {
                               {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
                             </div>
                           </TableCell>
-                          <TableCell className="hidden lg:table-cell text-sm">{v.tests.map(x => x.name).join(', ') || '—'}</TableCell>
+                          <TableCell className="hidden lg:table-cell text-sm">{v.tests.map(x => x.name).join(', ') || '—'}{v.doctorName && <span className="block text-xs text-muted-foreground">{v.doctorName}{(v.assistingStaffNames ?? []).length > 0 ? ` + ${(v.assistingStaffNames ?? []).join(', ')}` : ''}</span>}</TableCell>
                           <TableCell>
                             <Select value={v.leadStatus} onValueChange={s => setLead(v, s as LeadStatus)}>
                               <SelectTrigger className="h-8 w-[130px]" aria-label={t('Lead status')}><SelectValue /></SelectTrigger>
@@ -216,6 +218,7 @@ function QuickVisitsList() {
                         {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
                       </div>
                       {v.tests.length > 0 && <p className="text-xs text-muted-foreground">{v.tests.map(x => x.name).join(', ')}</p>}
+                      {v.doctorName && <p className="text-xs text-muted-foreground">{v.doctorName}{(v.assistingStaffNames ?? []).length > 0 ? ` + ${(v.assistingStaffNames ?? []).join(', ')}` : ''}</p>}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <Select value={v.leadStatus} onValueChange={st => setLead(v, st as LeadStatus)}>
