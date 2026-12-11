@@ -44,8 +44,8 @@ export const MODULES: ModuleDefinition[] = [
 export const MODULE_PRESETS: Array<{ key: string; label: string; description: string; disabled: string[] }> = [
   {
     key: 'clinic', label: 'Clinic & camps (light)',
-    description: 'Quick Visits, camps, billing and the test price list. Off: lab and pharmacy queues, pharmacy and stock, vendors, insurance, departments, duty roster, referrals and payments out.',
-    disabled: ['insurance', 'payments', 'doctorFees', 'referringDoctors', 'referralFees', 'duty', 'departments', 'patientCare', 'labRequests', 'pharmacyOrders',
+    description: 'Quick Visits, camps, billing and the test price list. Care note templates stay on, for the findings of a test. Off: lab and pharmacy queues, pharmacy and stock, vendors, insurance, departments, duty roster, referrals and payments out.',
+    disabled: ['insurance', 'payments', 'doctorFees', 'referringDoctors', 'referralFees', 'duty', 'departments', 'labRequests', 'pharmacyOrders',
       'medications', 'materials', 'inventory', 'vendorBills', 'vendors', 'aiAssist', 'sampleData'],
   },
   { key: 'full', label: 'Full hospital', description: 'Everything on, for hospitals that admit patients.', disabled: [] },

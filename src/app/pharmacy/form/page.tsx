@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from '@/components/app-link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Pill, Save } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -14,7 +15,7 @@ import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { PriceFields, emptyPrices, pricesFrom, readPrices, type PriceState } from '@/components/price-fields';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { TREATMENT_TEMPLATES } from '@/config/treatmentTemplates';
+import { TREATMENT_TEMPLATES, type TreatmentTemplate } from '@/config/treatmentTemplates';
 import { medications as medicationsRepo, treatmentTemplates as templatesRepo } from '@/lib/data';
 import { DRUG_SCHEDULES } from '@/lib/pricing';
 import type { DrugSchedule, Medication } from '@/types/medication';
@@ -28,33 +29,42 @@ export default function PharmacyItemFormPage() {
   const editId = searchParams.get('id');
 
   const [name, setName] = useState('');
-  const [treatment, setTreatment] = useState('');
+  const [treatment, setTreatment] = useState(''); // the purpose typed by hand (optional when a template is linked)
+  const [linkedIds, setLinkedIds] = useState<string[]>([]);
+  const [templates, setTemplates] = useState<TreatmentTemplate[]>([]);
   const [prices, setPrices] = useState<PriceState>(emptyPrices);
   const [drugSchedule, setDrugSchedule] = useState<DrugSchedule | ''>('');
   const [quantityInPackage, setQuantityInPackage] = useState('');
   const [unitOfMeasure, setUnitOfMeasure] = useState('');
   const [additionalNotes, setAdditionalNotes] = useState('');
   const [reorderLevel, setReorderLevel] = useState('');
-  const [templateNames, setTemplateNames] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
+    const own = (list: TreatmentTemplate[]) => list.filter(tpl => tpl.id !== 'none');
     const loadTemplates = templatesRepo.list()
-      .then(custom => setTemplateNames([...new Set([...TREATMENT_TEMPLATES, ...custom].map(tpl => tpl.name))]))
+      .then(custom => { const all = own([...TREATMENT_TEMPLATES, ...custom]); setTemplates(all); return all; })
       .catch(() => {
-        setTemplateNames(TREATMENT_TEMPLATES.map(tpl => tpl.name));
+        const all = own(TREATMENT_TEMPLATES);
+        setTemplates(all);
         toast({ title: 'Could not load custom treatment templates' });
+        return all;
       });
     const loadItem = editId
-      ? medicationsRepo.get(editId).then(med => {
+      ? Promise.all([medicationsRepo.get(editId), loadTemplates]).then(([med, all]) => {
           if (!med) {
             toast({ title: 'Pharmacy item not found', variant: 'destructive' });
             router.push('/pharmacy');
             return;
           }
           setName(med.name);
-          setTreatment(med.treatment);
+          // Links to a template that has since been deleted are dropped; a purpose that is only the
+          // linked names (saved that way) is shown as "nothing typed".
+          const ids = (med.treatmentTemplateIds ?? []).filter(id => all.some(tpl => tpl.id === id));
+          setLinkedIds(ids);
+          const joined = ids.map(id => all.find(tpl => tpl.id === id)?.name).join(', ');
+          setTreatment(ids.length > 0 && med.treatment === joined ? '' : med.treatment);
           setPrices(pricesFrom({ cost: med.costPrice, list: med.listPrice, selling: med.sellingPrice }));
           setDrugSchedule(med.drugSchedule ?? '');
           setQuantityInPackage(med.quantityInPackage != null ? String(med.quantityInPackage) : '');
@@ -70,7 +80,7 @@ export default function PharmacyItemFormPage() {
 
   const handleSubmit = async () => {
     if (!name.trim()) return invalid('Enter the name', 'Name is required.');
-    if (!treatment) return invalid('Choose the treatment / purpose', 'Select a treatment template.');
+    if (!treatment.trim() && linkedIds.length === 0) return invalid('Enter the purpose', 'Type the purpose, or link one or more care templates.');
     const read = readPrices(prices, { listRequired: true });
     if (typeof read === 'string') return invalid('Check the prices', read);
     let quantity: number | undefined;
@@ -84,7 +94,9 @@ export default function PharmacyItemFormPage() {
 
     const data: Omit<Medication, 'id'> = {
       name: name.trim(),
-      treatment,
+      // What the lists show: the typed purpose, else the names of the linked templates.
+      treatment: treatment.trim() || linkedIds.map(id => templates.find(tpl => tpl.id === id)?.name).filter(Boolean).join(', '),
+      treatmentTemplateIds: linkedIds,
       listPrice: read.list ?? 0,
       costPrice: read.cost,
       sellingPrice: read.selling,
@@ -108,9 +120,6 @@ export default function PharmacyItemFormPage() {
 
   if (isLoading) return <PageLoading />;
 
-  // An item imported with a treatment that is not a template still shows its value.
-  const treatmentOptions = treatment && !templateNames.includes(treatment) ? [treatment, ...templateNames] : templateNames;
-
   return (
     <PageBody width="narrow">
       <PageHeader icon={Pill} back={{ href: '/pharmacy', label: t('Pharmacy') }}
@@ -123,14 +132,28 @@ export default function PharmacyItemFormPage() {
             <Input id="name" value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Amoxicillin 500mg" />
           </div>
           <div>
-            <Label htmlFor="treatment">Treatment / purpose *</Label>
-            <Select onValueChange={setTreatment} value={treatment}>
-              <SelectTrigger id="treatment"><SelectValue placeholder="Select a treatment template" /></SelectTrigger>
-              <SelectContent>
-                {treatmentOptions.map(option => <SelectItem key={option} value={option}>{option}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            <Label htmlFor="treatment">{t('Purpose')}</Label>
+            <Input id="treatment" value={treatment} onChange={e => setTreatment(e.target.value)} placeholder={t('e.g., Fever, blood pressure, infection')} />
+            <p className="mt-1 text-xs text-muted-foreground">{t('Type the purpose, or link care templates below, or both. Linking needs no typing.')}</p>
           </div>
+          {templates.length > 0 && (
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">{t('Care templates this medicine is for')}</legend>
+              <div className="grid max-h-56 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
+                {templates.map(tpl => {
+                  const on = linkedIds.includes(tpl.id);
+                  return (
+                    <div key={tpl.id} className="flex items-start gap-2">
+                      <Checkbox id={`tpl-${tpl.id}`} className="mt-0.5" checked={on}
+                        onCheckedChange={v => setLinkedIds(ids => v === true ? (ids.includes(tpl.id) ? ids : [...ids, tpl.id]) : ids.filter(id => id !== tpl.id))} />
+                      <Label htmlFor={`tpl-${tpl.id}`} className="font-normal leading-snug">{tpl.name}</Label>
+                    </div>
+                  );
+                })}
+              </div>
+              {linkedIds.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{t('{n} linked', { n: linkedIds.length })}</p>}
+            </fieldset>
+          )}
           <div>
             <Label htmlFor="drugSchedule">{t('Drug category (schedule)')}</Label>
             <Select onValueChange={value => setDrugSchedule(value === 'none' ? '' : value as DrugSchedule)} value={drugSchedule || 'none'}>

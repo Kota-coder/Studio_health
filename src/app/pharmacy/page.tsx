@@ -98,7 +98,7 @@ export default function PharmacyPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead className="hidden sm:table-cell">Treatment / purpose</TableHead>
+                  <TableHead className="hidden sm:table-cell">{t('Purpose')}</TableHead>
                   <TableHead className="hidden text-right lg:table-cell">Cost</TableHead>
                   <TableHead className="text-right">List price</TableHead>
                   <TableHead className="text-right">Selling price</TableHead>
@@ -113,7 +113,7 @@ export default function PharmacyPage() {
                       {med.name}
                       {med.drugSchedule && <Badge variant={med.drugSchedule === 'OTC' ? 'outline' : 'secondary'} className="ml-2">{med.drugSchedule}</Badge>}
                     </TableCell>
-                    <TableCell className="hidden max-w-xs truncate sm:table-cell">{med.treatment}</TableCell>
+                    <TableCell className="hidden max-w-xs sm:table-cell"><span className="block truncate">{med.treatment}</span>{(med.treatmentTemplateIds ?? []).length > 0 && <span className="block text-xs text-muted-foreground">{t('{n} care templates', { n: (med.treatmentTemplateIds ?? []).length })}</span>}</TableCell>
                     <TableCell className="hidden text-right tabular-nums lg:table-cell">{med.costPrice != null ? formatINR(med.costPrice) : '—'}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatINR(med.listPrice)}</TableCell>
                     <TableCell className="text-right tabular-nums">

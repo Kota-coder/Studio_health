@@ -92,6 +92,16 @@ export default function VisitPrint() {
           <section>
             <h2 className="mb-1 font-semibold">Tests</h2>
             <p className="text-sm">{visit.tests.map(x => x.name).join(', ')}</p>
+            {visit.tests.some(x => (x.findings ?? []).length > 0) && (
+              <div className="mt-2 grid gap-2">
+                {visit.tests.filter(x => (x.findings ?? []).length > 0).map(x => (
+                  <div key={x.testId} className="text-sm">
+                    <p className="font-medium">{x.name}</p>
+                    <ul className="ml-4 list-disc">{(x.findings ?? []).map((fd, i) => <li key={i}>{fd.label}: {fd.value}</li>)}</ul>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -100,8 +110,11 @@ export default function VisitPrint() {
         {visit.followUp && <section><h2 className="mb-1 font-semibold">Follow-up</h2><p className="text-sm">{visit.followUpNote || 'Please come for a follow-up visit.'}</p></section>}
 
         <div className="flex justify-between border-t pt-3 text-xs text-gray-600">
-          <span>{visit.fee > 0 ? `Fee ${formatINR(visit.fee, { whole: true })}${visit.feePaid ? ' (paid)' : ''}` : 'No charge'}</span>
-          <span>{visit.createdByStaffName ? `Seen by ${visit.createdByStaffName}` : ''}</span>
+          <span>{visit.fee > 0 ? `Fee ${formatINR(visit.fee, { whole: true })}${visit.feePaid ? ` (paid${visit.feePaymentMethod ? ` by ${visit.feePaymentMethod}` : ''})` : ''}` : 'No charge'}</span>
+          <span className="text-right">
+            {visit.doctorName ? `Seen by ${visit.doctorName}` : visit.createdByStaffName ? `Seen by ${visit.createdByStaffName}` : ''}
+            {(visit.assistingStaffNames ?? []).length > 0 && <><br />With {(visit.assistingStaffNames ?? []).join(', ')}</>}
+          </span>
         </div>
         <p className="text-xs text-gray-600">This is a screening check-up, not a diagnosis. Please show it to your doctor.</p>
       </div>

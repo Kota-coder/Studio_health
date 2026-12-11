@@ -74,6 +74,7 @@ export const BILL_CATEGORIES: Array<{ value: BillCategory; label: string; prefix
   { value: 'Radiology', label: 'Radiology', prefix: 'RAD' },
   { value: 'Treatment', label: 'Treatment / consultation', prefix: 'TRT' },
   { value: 'Room', label: 'Bed / ICU', prefix: 'BED' },
+  { value: 'Visit', label: 'Quick visit', prefix: 'VIS' },
 ];
 // Room charges suggested on a Bed / ICU bill until the hospital has set its own prices (Setup → Medical Tests, service type Bed / ICU charge). Quantity is the number of days.
 export const ROOM_CHARGES = ['General ward bed', 'Semi-private room', 'Private room', 'Deluxe room', 'ICU bed', 'NICU bed', 'HDU bed', 'Ventilator charges', 'Oxygen', 'Nursing charges', 'Bed side procedure'];

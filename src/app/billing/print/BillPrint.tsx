@@ -107,7 +107,7 @@ export default function BillPrint() {
 
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
           <Detail label="Patient" value={bill.patientName} />
-          <Detail label="Patient ID" value={patientDisplayId(bill.patientId)} />
+          <Detail label="Patient ID" value={bill.patientId != null ? patientDisplayId(bill.patientId) : '—'} />
           <Detail label="Bill date" value={formatDate(bill.billDate)} />
           {paid && <Detail label="Paid on" value={formatDate(bill.paymentDate)} />}
           {(paid || bill.paymentStatus === 'Partially Paid') && <Detail label="Payment method" value={bill.paymentMethod} />}

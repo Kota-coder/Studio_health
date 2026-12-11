@@ -15,6 +15,7 @@ import { draftCareNote, scanPrescription, translateText } from '@/ai/actions';
 import { AI_ERROR_MESSAGES } from '@/ai/messages';
 import { AddMedicationDialog, type NoteMedication } from '@/components/patient/add-medication-dialog';
 import { AttachmentPicker } from '@/components/patient/attachment-picker';
+import { TemplateFields } from '@/components/template-fields';
 import { useStaff } from '@/context/AuthContext';
 import { useFeatures } from '@/hooks/use-features';
 import { useToast } from '@/hooks/use-toast';
@@ -148,28 +149,7 @@ export function CareNoteForm({ patient, templates, medications, loadMedications,
         </Select>
       </div>
 
-      {template?.careNoteFields.map(field => {
-        const id = `templateField-${field.fieldId}`;
-        return (
-          <div key={field.fieldId}>
-            <Label htmlFor={id}>{field.label}{field.required ? ' *' : ''}</Label>
-            {field.fieldType === 'textarea' ? (
-              <Textarea id={id} rows={3} placeholder={field.placeholder} value={String(fields[field.fieldId] ?? '')} onChange={e => setField(field.fieldId, e.target.value)} />
-            ) : field.fieldType === 'select' && field.options ? (
-              <Select onValueChange={value => setField(field.fieldId, value)} value={String(fields[field.fieldId] ?? '')}>
-                <SelectTrigger id={id}><SelectValue placeholder={field.placeholder || `Select ${field.label}`} /></SelectTrigger>
-                <SelectContent>
-                  {field.options.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            ) : (
-              <Input id={id} type={field.fieldType} placeholder={field.placeholder} min={field.fieldType === 'number' ? 0 : undefined}
-                value={String(fields[field.fieldId] ?? '')}
-                onChange={e => setField(field.fieldId, field.fieldType === 'number' ? parseFloat(e.target.value) || '' : e.target.value)} />
-            )}
-          </div>
-        );
-      })}
+      {template && <TemplateFields fields={template.careNoteFields} values={fields} onChange={setField} />}
 
       <div>
         <Label htmlFor="newNote">General Note Text (Optional if template used)</Label>

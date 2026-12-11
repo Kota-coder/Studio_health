@@ -1151,7 +1151,7 @@ function billFromRow(row: Row): Bill {
 // Worked out by the database; never written from the app.
 const BILL_DERIVED_COLUMNS = ['collected_amount', 'patient_share_paid', 'insurer_received'];
 
-const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, discount_amount, discount_status, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
+const BILL_LIST_COLUMNS = 'id, billing_code, bill_category, quick_visit_id, discount_amount, discount_status, patient_id, patient_name, bill_date, bill_type, total_amount, payment_method, payment_status, '
   + 'payment_date, notes, processed_by_staff_id, processed_by_staff_name, created_at, '
   + 'insurer_amount, insurance_claim_id, patient_share_paid, insurer_received, collected_amount';
 

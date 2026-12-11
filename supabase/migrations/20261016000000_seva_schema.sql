@@ -704,6 +704,10 @@ alter table public.medications         add column if not exists cost_price    nu
 alter table public.medications         add column if not exists selling_price numeric(12, 2);
 alter table public.medical_test_catalog add column if not exists cost_price    numeric(12, 2);
 alter table public.medical_test_catalog add column if not exists selling_price numeric(12, 2);
+-- The care note templates a medicine is for (any number). The "treatment" text stays the purpose shown in
+-- lists: what was typed, or the linked template names when nothing was typed. Ids, not names, so a renamed
+-- template stays linked; a deleted template simply stops matching.
+alter table public.medications add column if not exists treatment_template_ids text[] not null default '{}';
 -- Drug schedule: OTC, H, H1, H2 or X (empty: not recorded).
 alter table public.medications add column if not exists drug_schedule text;
 alter table public.medications drop constraint if exists medications_drug_schedule_check;
@@ -765,6 +769,7 @@ create sequence if not exists public.billing_code_pha_seq;
 create sequence if not exists public.billing_code_lab_seq;
 create sequence if not exists public.billing_code_rad_seq;
 create sequence if not exists public.billing_code_bed_seq;
+create sequence if not exists public.billing_code_vis_seq;
 create sequence if not exists public.billing_code_trt_seq;
 -- Medical history, kept on the patient and shown at the top of the patient page.
 alter table public.patients add column if not exists patient_type         text;
@@ -1489,6 +1494,7 @@ begin
   elsif category = 'Lab' then prefix := 'LAB'; n := nextval('public.billing_code_lab_seq');
   elsif category = 'Radiology' then prefix := 'RAD'; n := nextval('public.billing_code_rad_seq');
   elsif category = 'Room' then prefix := 'BED'; n := nextval('public.billing_code_bed_seq');
+  elsif category = 'Visit' then prefix := 'VIS'; n := nextval('public.billing_code_vis_seq');
   else prefix := 'TRT'; n := nextval('public.billing_code_trt_seq');
   end if;
   return prefix || '-' || case when n < 100000 then lpad(n::text, 5, '0') else n::text end;
@@ -1502,7 +1508,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   if new.bill_type = 'Pharmacy' then
     new.bill_category := 'Pharmacy';
-  elsif new.bill_category is null or new.bill_category not in ('Lab', 'Radiology', 'Room', 'Treatment') then
+  elsif new.bill_category is null or new.bill_category not in ('Lab', 'Radiology', 'Room', 'Visit', 'Treatment') then
     new.bill_category := 'Treatment';
   end if;
   if tg_op = 'INSERT' then
@@ -1552,6 +1558,8 @@ begin
                                     or new.payment_method is distinct from old.payment_method
                                     or new.payment_date is distinct from old.payment_date)))
      and coalesce(current_setting('seva.insurance_sync', true), '') <> 'on'
+     -- the bill of a quick visit follows the fee recorded on the visit, which the people at the desk or camp record
+     and coalesce(current_setting('seva.quick_visit_sync', true), '') <> 'on'
      -- a new insured bill that is only 'Partially Paid' because its claim is already settled took nothing from the patient
      and not (tg_op = 'INSERT' and new.insurer_amount > 0 and not new.patient_share_paid)
      and not public.responsible(case when pharmacy then 'collectPharmacy' else 'collectPayments' end) then
@@ -1671,7 +1679,8 @@ declare
   code text := coalesce(new.billing_code, new.id);
   link text := '/billing/form?billId=' || new.id;
 begin
-  if tg_op = 'INSERT' and new.created_at > now() - interval '1 day' then
+  -- (a quick visit's bill is taken at the same desk, so it does not send a notification each time)
+  if tg_op = 'INSERT' and new.quick_visit_id is null and new.created_at > now() - interval '1 day' then
     perform public.notify(
       case when new.bill_category = 'Pharmacy' and public.pharmacy_orders_on()
            then public.staff_for_duty('collectPharmacy') else public.staff_for_duty('collectPayments') end,
@@ -2907,6 +2916,133 @@ create policy vital_templates_update on public.vital_templates for update to aut
   using ((select public.has_role(array['Super Admin', 'Admin']))) with check ((select public.has_role(array['Super Admin', 'Admin'])));
 create policy vital_templates_delete on public.vital_templates for delete to authenticated
   using ((select public.has_role(array['Super Admin', 'Admin'])));
+
+-- -----------------------------------------------------------------------------
+-- Quick visits: the doctor and staff, the payment method, and the bill
+-- -----------------------------------------------------------------------------
+-- Who saw the person and who helped (names are kept as they were that day; the ids are not foreign
+-- keys so a visit saved on a phone without internet is never refused when it is sent later).
+-- The structured findings of a test (a care note template) are kept inside tests.
+alter table public.quick_visits add column if not exists doctor_staff_id        bigint;
+alter table public.quick_visits add column if not exists doctor_name            text default '';
+alter table public.quick_visits add column if not exists assisting_staff_ids    bigint[] not null default '{}';
+alter table public.quick_visits add column if not exists assisting_staff_names  text[] not null default '{}';
+alter table public.quick_visits add column if not exists fee_payment_method     text default '';
+
+-- A fee on a quick visit is a bill like any other: it has a billing code (VIS-00001), shows in
+-- Billing and in the day's collection, and can be printed as a receipt. The person need not be a
+-- registered patient (patient_id is empty unless the visit is linked to a patient record).
+alter table public.bills alter column patient_id drop not null;
+alter table public.bills add column if not exists quick_visit_id text references public.quick_visits (id) on delete set null;
+create unique index if not exists bills_quick_visit_idx on public.bills (quick_visit_id) where quick_visit_id is not null;
+
+-- Keeps the visit's bill in step with the visit: created when a fee is entered, changed when the
+-- fee, the tests or the payment change, and removed (if nothing was collected) when the fee goes to 0.
+-- The bill is set to match the visit only when something differs, so this cannot loop with the
+-- other direction below.
+create or replace function public.quick_visit_sync_bill() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  bill record;
+  tests_total numeric;
+  test_names text;
+  bill_items jsonb;
+  paid boolean := coalesce(new.fee_paid, false);
+  new_status text;
+  new_pay_date text;
+begin
+  if coalesce(current_setting('seva.quick_visit_sync', true), '') = 'on' then return null; end if;
+  select id, payment_status, payment_date into bill from public.bills where quick_visit_id = new.id;
+
+  if coalesce(new.fee, 0) <= 0 then
+    if bill.id is not null and coalesce(bill.payment_status, '') <> 'Paid' then
+      perform set_config('seva.quick_visit_sync', 'on', true);
+      delete from public.bills where id = bill.id;
+      perform set_config('seva.quick_visit_sync', '', true);
+    end if;
+    return null;
+  end if;
+  if bill.id is not null and bill.payment_status = 'Cancelled' then return null; end if;
+
+  select coalesce(sum((t ->> 'price')::numeric), 0), string_agg(t ->> 'name', ', ')
+    into tests_total, test_names from jsonb_array_elements(coalesce(new.tests, '[]'::jsonb)) t;
+  if tests_total = new.fee and test_names is not null then
+    -- the fee is exactly the tests: one line for each
+    select jsonb_agg(jsonb_build_object('id', 'qv-' || n, 'description', t ->> 'name', 'quantity', 1,
+                                        'unitPrice', (t ->> 'price')::numeric, 'originalUnitPrice', (t ->> 'price')::numeric,
+                                        'total', (t ->> 'price')::numeric) order by n)
+      into bill_items from jsonb_array_elements(new.tests) with ordinality as e(t, n);
+  else
+    bill_items := jsonb_build_array(jsonb_build_object('id', 'qv-1',
+      'description', 'Check-up fee' || coalesce(' (' || test_names || ')', ''), 'quantity', 1,
+      'unitPrice', new.fee, 'originalUnitPrice', new.fee, 'total', new.fee));
+  end if;
+  new_status := case when paid then 'Paid' else 'Unpaid' end;
+  -- Paid at the visit: dated the visit. Paid later (the visit is edited): dated the day it is marked.
+  new_pay_date := case when not paid then null
+                       when bill.payment_status = 'Paid' then bill.payment_date
+                       when tg_op = 'INSERT' then to_char(new.visit_date, 'DD/MM/YYYY')
+                       else to_char((now() at time zone 'Asia/Kolkata')::date, 'DD/MM/YYYY') end;
+
+  perform set_config('seva.quick_visit_sync', 'on', true);
+  if bill.id is null then
+    insert into public.bills (patient_id, patient_name, bill_date, bill_type, bill_category, items, total_amount,
+                              payment_method, payment_status, payment_date, quick_visit_id)
+    values (new.converted_patient_id, new.name, to_char(new.visit_date, 'DD/MM/YYYY'), 'Treatment', 'Visit', bill_items, new.fee,
+            case when paid then coalesce(new.fee_payment_method, '') else '' end, new_status, new_pay_date, new.id);
+  else
+    update public.bills set
+      patient_id = new.converted_patient_id, patient_name = new.name, bill_date = to_char(new.visit_date, 'DD/MM/YYYY'),
+      items = bill_items, total_amount = new.fee,
+      payment_method = case when paid then coalesce(new.fee_payment_method, '') else '' end,
+      payment_status = new_status, payment_date = new_pay_date
+    where id = bill.id
+      and (patient_id, patient_name, bill_date, items, total_amount, payment_method, payment_status, payment_date)
+          is distinct from (new.converted_patient_id, new.name, to_char(new.visit_date, 'DD/MM/YYYY'), bill_items, new.fee,
+                            case when paid then coalesce(new.fee_payment_method, '') else '' end, new_status, new_pay_date);
+  end if;
+  perform set_config('seva.quick_visit_sync', '', true);
+  return null;
+end
+$$;
+drop trigger if exists quick_visits_sync_bill on public.quick_visits;
+create trigger quick_visits_sync_bill after insert or update on public.quick_visits
+  for each row execute function public.quick_visit_sync_bill();
+
+-- Deleting a visit (Super Admin and Admin only) takes its bill away if nothing was collected;
+-- a bill that was paid stays as the record of the money.
+create or replace function public.quick_visit_drop_bill() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.bills where quick_visit_id = old.id and coalesce(payment_status, '') <> 'Paid';
+  return old;
+end
+$$;
+drop trigger if exists quick_visits_drop_bill on public.quick_visits;
+create trigger quick_visits_drop_bill before delete on public.quick_visits
+  for each row execute function public.quick_visit_drop_bill();
+
+-- Marking the bill Paid (or Unpaid) in Billing is carried back to the visit.
+create or replace function public.bill_sync_quick_visit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(current_setting('seva.quick_visit_sync', true), '') = 'on' then return null; end if;
+  update public.quick_visits
+     set fee_paid = (new.payment_status = 'Paid'), fee_payment_method = coalesce(new.payment_method, '')
+   where id = new.quick_visit_id
+     and (fee_paid is distinct from (new.payment_status = 'Paid') or fee_payment_method is distinct from coalesce(new.payment_method, ''));
+  return null;
+end
+$$;
+drop trigger if exists bills_sync_quick_visit on public.bills;
+create trigger bills_sync_quick_visit after update of payment_status, payment_method on public.bills
+  for each row when (new.quick_visit_id is not null
+                     and (old.payment_status is distinct from new.payment_status or old.payment_method is distinct from new.payment_method))
+  execute function public.bill_sync_quick_visit();
+
+-- Visits recorded before this existed get their bill (it does nothing for a visit that has one already).
+update public.quick_visits qv set fee = qv.fee
+ where qv.fee > 0 and not exists (select 1 from public.bills b where b.quick_visit_id = qv.id);
 
 -- -----------------------------------------------------------------------------
 -- Speed for the everyday screens
