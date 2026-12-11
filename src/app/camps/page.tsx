@@ -12,7 +12,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
@@ -85,40 +84,26 @@ export default function CampsPage() {
           {camps.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t('No camps yet. Add one before you go out.')}</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('Camp')}</TableHead>
-                  <TableHead>{t('Date')}</TableHead>
-                  <TableHead className="hidden sm:table-cell">{t('Place')}</TableHead>
-                  <TableHead className="text-right">{t('Seen')}</TableHead>
-                  <TableHead className="text-right">{t('Actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {camps.map(camp => (
-                  <TableRow key={camp.id}>
-                    <TableCell className="font-medium">
-                      {camp.name} {!camp.active && <Badge variant="secondary" className="ml-1">{t('Closed')}</Badge>}
-                    </TableCell>
-                    <TableCell>{formatDate(camp.campDate)}</TableCell>
-                    <TableCell className="hidden sm:table-cell">{camp.place || '—'}</TableCell>
-                    <TableCell className="text-right">{counts.get(camp.id) ?? 0}</TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-2">
-                        {camp.active && (
-                          <Button size="sm" asChild><Link href={`/quick-visits/form?campId=${camp.id}`}><HeartPulse className="mr-1 h-4 w-4" /> {t('New visit')}</Link></Button>
-                        )}
-                        <Button variant="outline" size="sm" asChild aria-label={t('People seen at {name}', { name: camp.name })}>
-                          <Link href={`/quick-visits?camp=${camp.id}`}><Users className="h-4 w-4" /></Link>
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={() => open(camp)} aria-label={t('Edit {name}', { name: camp.name })}><Edit3 className="h-4 w-4" /></Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <ul className="grid gap-3">
+              {camps.map(camp => (
+                <li key={camp.id} className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-medium">{camp.name} {!camp.active && <Badge variant="secondary" className="ml-1">{t('Closed')}</Badge>}</p>
+                    <p className="text-sm text-muted-foreground">{[formatDate(camp.campDate), camp.place].filter(Boolean).join(' · ')}</p>
+                    <p className="text-sm">{t('Seen')}: <strong>{counts.get(camp.id) ?? 0}</strong></p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {camp.active && (
+                      <Button size="sm" asChild><Link href={`/quick-visits/form?campId=${camp.id}`}><HeartPulse className="mr-1 h-4 w-4" /> {t('New visit')}</Link></Button>
+                    )}
+                    <Button variant="outline" size="sm" asChild aria-label={t('People seen at {name}', { name: camp.name })}>
+                      <Link href={`/quick-visits?camp=${camp.id}`}><Users className="mr-1 h-4 w-4" /> {t('Seen')}</Link>
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => open(camp)} aria-label={t('Edit {name}', { name: camp.name })}><Edit3 className="h-4 w-4" /></Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </CardContent>
       </Card>

@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 
-// Registers public/sw.js (offline page only) in production builds.
+// Registers public/sw.js (the offline page, and the quick visit screen for camps) in production builds.
 export function ServiceWorkerRegistration() {
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production' || !('serviceWorker' in navigator)) return;

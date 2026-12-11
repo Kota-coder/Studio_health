@@ -333,7 +333,15 @@ database enforces the same rules with row level security.
 - **Leads:** each visit records whether the person agreed to be contacted and a lead status (New, Called, Booked, Not interested). The list filters by camp, type, flagged readings and follow-up, and exports to CSV.
 - **Admit later:** the register-patient button on a visit opens the patient form with the name, gender and mobile number filled in, and links the visit to the new patient.
 - Recording needs the person's consent (a tick on the form); the time is stamped by the database. A person cannot be entered twice on the same day for the same camp (same name and mobile).
-- Switch it off under Hospital Profile → Menus and features (*Quick Visits & Camps*). Re-run the schema file on each hospital's database to add the `camps` and `quick_visits` tables. Working without internet at a camp is not built yet.
+- Switch it off under Hospital Profile → Menus and features (*Quick Visits & Camps*). Re-run the schema file on each hospital's database to add the `camps` and `quick_visits` tables.
+
+#### Working without internet (camps)
+
+- Open **Quick Visit** once with internet on each phone or tablet that will be used at a camp (this keeps the page, the camp list and the test prices on the device), and sign in. After that the screen opens and works with no signal.
+- With no internet, **Save on this device** locks the visit with a passcode chosen on that device (AES-GCM, key from the passcode; the key is only in memory, so the passcode is asked again after the page is closed) and keeps it in the browser's own storage. Nothing is stored in plain text, not even names.
+- When the internet is back, saved visits are sent automatically if the device is unlocked, or with **Send now** after entering the passcode. A sent visit is deleted from the device. A visit the hospital already has (same name, mobile, day and camp) is dropped, so a send that was cut off and repeated never makes two records. Sending needs the person to be signed in; if the login has expired they sign in again first.
+- A forgotten passcode cannot be recovered: **Forgot it? Erase saved visits** removes what is on the device that has not been sent.
+- This is the one place the app keeps patient details on a device. Everything else still comes from the server. Editing a visit, printing a slip and the other pages need internet.
 
 ## Online payment providers (future)
 

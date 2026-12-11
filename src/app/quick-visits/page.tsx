@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
@@ -33,6 +34,7 @@ function QuickVisitsList() {
   const [search, setSearch] = useState('');
   const [onlyFlagged, setOnlyFlagged] = useState(false);
   const [onlyFollowUp, setOnlyFollowUp] = useState(false);
+  const queue = useOfflineQueue();
 
   useEffect(() => {
     Promise.all([visitsRepo.list(), campsRepo.list()])
@@ -88,6 +90,9 @@ function QuickVisitsList() {
           <Button asChild><Link href={campFilter !== ALL ? `/quick-visits/form?campId=${campFilter}` : '/quick-visits/form'}><PlusCircle className="mr-2 h-4 w-4" /> {t('New Quick Visit')}</Link></Button>
         </>} />
 
+      <OfflineQueueBar queue={queue} />
+      {queue.dialog}
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {([['Seen', stats.seen], ['Flagged', stats.flagged], ['Need follow-up', stats.followUp], ['Can be contacted', stats.contactable], ['Admitted', stats.admitted]] as const).map(([label, value]) => (
           <Card key={label}><CardContent className="p-4"><p className="text-2xl font-bold">{value}</p><p className="text-xs text-muted-foreground">{t(label)}</p></CardContent></Card>
@@ -115,63 +120,105 @@ function QuickVisitsList() {
           {rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">{visits.length === 0 ? t('No quick visits yet.') : t('Nothing matches these filters.')}</p>
           ) : (
+            <>
+              <div className="hidden md:block">
             <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('Person')}</TableHead>
-                  <TableHead className="hidden md:table-cell">{t('Where')}</TableHead>
-                  <TableHead>{t('Readings')}</TableHead>
-                  <TableHead className="hidden lg:table-cell">{t('Tests')}</TableHead>
-                  <TableHead>{t('Lead')}</TableHead>
-                  <TableHead className="text-right">{t('Actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('Person')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('Where')}</TableHead>
+                      <TableHead>{t('Readings')}</TableHead>
+                      <TableHead className="hidden lg:table-cell">{t('Tests')}</TableHead>
+                      <TableHead>{t('Lead')}</TableHead>
+                      <TableHead className="text-right">{t('Actions')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map(v => {
+                      const flags = vitalFlags(v);
+                      return (
+                        <TableRow key={v.id}>
+                          <TableCell>
+                            <p className="font-medium">{v.name}</p>
+                            <p className="text-xs text-muted-foreground">{[v.age != null ? `${v.age}y` : '', v.gender, v.mobileNumber].filter(Boolean).join(' · ') || '—'}</p>
+                            <p className="text-xs text-muted-foreground md:hidden">{formatDate(v.visitDate)}</p>
+                          </TableCell>
+                          <TableCell className="hidden md:table-cell">
+                            <p>{v.campId ? campName.get(v.campId) ?? t('Camp') : t('Hospital')}</p>
+                            <p className="text-xs text-muted-foreground">{formatDate(v.visitDate)}</p>
+                          </TableCell>
+                          <TableCell>
+                            <p className="text-sm">{[v.bpSystolic != null && v.bpDiastolic != null ? `BP ${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse != null ? `P ${v.pulse}` : '', v.spo2 != null ? `SpO₂ ${v.spo2}` : ''].filter(Boolean).join(' · ') || '—'}</p>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {flags.map(fl => <Badge key={fl.label} variant={fl.severity === 'urgent' ? 'destructive' : 'secondary'}>{t(fl.label)}</Badge>)}
+                              {v.ecgResult !== 'Not done' && <Badge variant={v.ecgResult === 'Normal' ? 'outline' : 'destructive'}>ECG {t(v.ecgResult)}</Badge>}
+                              {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
+                            </div>
+                          </TableCell>
+                          <TableCell className="hidden lg:table-cell text-sm">{v.tests.map(x => x.name).join(', ') || '—'}</TableCell>
+                          <TableCell>
+                            <Select value={v.leadStatus} onValueChange={s => setLead(v, s as LeadStatus)}>
+                              <SelectTrigger className="h-8 w-[130px]" aria-label={t('Lead status')}><SelectValue /></SelectTrigger>
+                              <SelectContent>{LEAD_STATUSES.map(s => <SelectItem key={s} value={s}>{t(s)}</SelectItem>)}</SelectContent>
+                            </Select>
+                            {!v.contactConsent && <p className="mt-1 text-xs text-muted-foreground">{t('Do not contact')}</p>}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-2">
+                              {v.convertedPatientId ? (
+                                <Button variant="outline" size="sm" asChild><Link href={`/patients/${v.convertedPatientId}`}>{t('Patient')}</Link></Button>
+                              ) : (
+                                <Button variant="outline" size="sm" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>
+                              )}
+                              <Button variant="outline" size="sm" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
+                              <Button variant="outline" size="sm" asChild aria-label={t('Edit {name}', { name: v.name })}><Link href={`/quick-visits/form?id=${v.id}`}><Edit3 className="h-4 w-4" /></Link></Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <div className="grid gap-3 md:hidden">
                 {rows.map(v => {
                   const flags = vitalFlags(v);
                   return (
-                    <TableRow key={v.id}>
-                      <TableCell>
-                        <p className="font-medium">{v.name}</p>
-                        <p className="text-xs text-muted-foreground">{[v.age != null ? `${v.age}y` : '', v.gender, v.mobileNumber].filter(Boolean).join(' · ') || '—'}</p>
-                        <p className="text-xs text-muted-foreground md:hidden">{formatDate(v.visitDate)}</p>
-                      </TableCell>
-                      <TableCell className="hidden md:table-cell">
-                        <p>{v.campId ? campName.get(v.campId) ?? t('Camp') : t('Hospital')}</p>
-                        <p className="text-xs text-muted-foreground">{formatDate(v.visitDate)}</p>
-                      </TableCell>
-                      <TableCell>
-                        <p className="text-sm">{[v.bpSystolic != null && v.bpDiastolic != null ? `BP ${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse != null ? `P ${v.pulse}` : '', v.spo2 != null ? `SpO₂ ${v.spo2}` : ''].filter(Boolean).join(' · ') || '—'}</p>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {flags.map(fl => <Badge key={fl.label} variant={fl.severity === 'urgent' ? 'destructive' : 'secondary'}>{t(fl.label)}</Badge>)}
-                          {v.ecgResult !== 'Not done' && <Badge variant={v.ecgResult === 'Normal' ? 'outline' : 'destructive'}>ECG {t(v.ecgResult)}</Badge>}
-                          {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
+                    <div key={v.id} className="grid gap-2 rounded-lg border p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium">{v.name}</p>
+                          <p className="text-xs text-muted-foreground">{[v.age != null ? `${v.age}y` : '', v.gender, v.mobileNumber].filter(Boolean).join(' · ') || '—'}</p>
+                          <p className="text-xs text-muted-foreground">{(v.campId ? campName.get(v.campId) ?? t('Camp') : t('Hospital'))} · {formatDate(v.visitDate)}</p>
                         </div>
-                      </TableCell>
-                      <TableCell className="hidden lg:table-cell text-sm">{v.tests.map(x => x.name).join(', ') || '—'}</TableCell>
-                      <TableCell>
-                        <Select value={v.leadStatus} onValueChange={s => setLead(v, s as LeadStatus)}>
-                          <SelectTrigger className="h-8 w-[130px]" aria-label={t('Lead status')}><SelectValue /></SelectTrigger>
-                          <SelectContent>{LEAD_STATUSES.map(s => <SelectItem key={s} value={s}>{t(s)}</SelectItem>)}</SelectContent>
-                        </Select>
-                        {!v.contactConsent && <p className="mt-1 text-xs text-muted-foreground">{t('Do not contact')}</p>}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          {v.convertedPatientId ? (
-                            <Button variant="outline" size="sm" asChild><Link href={`/patients/${v.convertedPatientId}`}>{t('Patient')}</Link></Button>
-                          ) : (
-                            <Button variant="outline" size="sm" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>
-                          )}
-                          <Button variant="outline" size="sm" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
-                          <Button variant="outline" size="sm" asChild aria-label={t('Edit {name}', { name: v.name })}><Link href={`/quick-visits/form?id=${v.id}`}><Edit3 className="h-4 w-4" /></Link></Button>
+                        {v.convertedPatientId && <Button variant="outline" size="sm" asChild><Link href={`/patients/${v.convertedPatientId}`}>{t('Patient')}</Link></Button>}
+                      </div>
+                      <p className="text-sm">{[v.bpSystolic != null && v.bpDiastolic != null ? `BP ${v.bpSystolic}/${v.bpDiastolic}` : '', v.pulse != null ? `P ${v.pulse}` : '', v.spo2 != null ? `SpO₂ ${v.spo2}` : ''].filter(Boolean).join(' · ') || '—'}</p>
+                      <div className="flex flex-wrap gap-1">
+                        {flags.map(fl => <Badge key={fl.label} variant={fl.severity === 'urgent' ? 'destructive' : 'secondary'}>{t(fl.label)}</Badge>)}
+                        {v.ecgResult !== 'Not done' && <Badge variant={v.ecgResult === 'Normal' ? 'outline' : 'destructive'}>ECG {t(v.ecgResult)}</Badge>}
+                        {v.followUp && <Badge variant="secondary">{t('Follow-up')}</Badge>}
+                      </div>
+                      {v.tests.length > 0 && <p className="text-xs text-muted-foreground">{v.tests.map(x => x.name).join(', ')}</p>}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <Select value={v.leadStatus} onValueChange={st => setLead(v, st as LeadStatus)}>
+                            <SelectTrigger className="h-9 w-[140px]" aria-label={t('Lead status')}><SelectValue /></SelectTrigger>
+                            <SelectContent>{LEAD_STATUSES.map(st => <SelectItem key={st} value={st}>{t(st)}</SelectItem>)}</SelectContent>
+                          </Select>
+                          {!v.contactConsent && <p className="mt-1 text-xs text-muted-foreground">{t('Do not contact')}</p>}
                         </div>
-                      </TableCell>
-                    </TableRow>
+                        <div className="flex gap-2">
+                          {!v.convertedPatientId && <Button variant="outline" size="icon" asChild aria-label={t('Admit {name}', { name: v.name })}><Link href={`/patients/new?quickVisitId=${v.id}`}><UserPlus className="h-4 w-4" /></Link></Button>}
+                          <Button variant="outline" size="icon" asChild aria-label={t('Print {name}', { name: v.name })}><Link href={`/quick-visits/print?id=${v.id}`}><Printer className="h-4 w-4" /></Link></Button>
+                          <Button variant="outline" size="icon" asChild aria-label={t('Edit {name}', { name: v.name })}><Link href={`/quick-visits/form?id=${v.id}`}><Edit3 className="h-4 w-4" /></Link></Button>
+                        </div>
+                      </div>
+                    </div>
                   );
                 })}
-              </TableBody>
-            </Table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

@@ -18,20 +18,42 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// Who was signed in on this device, so the quick visit screen can still open with no internet
+// (it only decides what the screen shows; the database checks the login on every send).
+// Name, role and language only. Cleared on logout.
+const STAFF_CACHE = 'seva.staff';
+const rememberStaff = (authUserId: string, staff: StaffMember) => {
+  try { localStorage.setItem(STAFF_CACHE, JSON.stringify({ authUserId, staff })); } catch { /* storage blocked */ }
+};
+const rememberedStaff = (authUserId?: string): StaffMember | null => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STAFF_CACHE) ?? 'null') as { authUserId: string; staff: StaffMember } | null;
+    return saved && (!authUserId || saved.authUserId === authUserId) ? saved.staff : null;
+  } catch { return null; }
+};
+const forgetStaff = () => { try { localStorage.removeItem(STAFF_CACHE); } catch { /* storage blocked */ } };
+
 // Looks up the active staff record linked to the signed-in Supabase user.
 async function loadStaffForUser(authUserId: string): Promise<StaffMember | null> {
-  const { data, error } = await getSupabase()
+  let result;
+  try {
+    result = await getSupabase()
     .from('staff')
     .select('id, name, phone_number, email, role, hire_date, preferred_language')
     .eq('auth_user_id', authUserId)
     .eq('active', true)
     .maybeSingle();
+  } catch (e) {
+    result = { data: null, error: e as Error };
+  }
+  const { data, error } = result;
   if (error) {
     console.error('Could not load staff profile', error);
-    return null;
+    // A dropped connection is not a sign-out: carry on as the person who was signed in here.
+    return /failed to fetch|network|load failed|fetch failed/i.test(error.message ?? '') ? rememberedStaff(authUserId) : null;
   }
   if (!data) return null;
-  return {
+  const staff: StaffMember = {
     id: data.id,
     name: data.name,
     phoneNumber: data.phone_number,
@@ -40,6 +62,8 @@ async function loadStaffForUser(authUserId: string): Promise<StaffMember | null>
     hireDate: data.hire_date,
     preferredLanguage: isLang(data.preferred_language) ? data.preferred_language : 'en',
   };
+  rememberStaff(authUserId, staff);
+  return staff;
 }
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
@@ -75,10 +99,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     // The session stored in the browser is enough here: the server checks the login on every
     // page (middleware) and the database's security rules check it on every query.
-    supabase.auth.getSession().then(({ data: { session } }) => syncSession(session?.user.id));
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      // No internet and the saved login can't be renewed: carry on as the person who was signed in
+      // on this device, so the quick visit screen still opens. Sending visits needs a real login.
+      const offlineUser = !navigator.onLine ? rememberedStaff(session?.user.id) : null;
+      if (offlineUser) { setCurrentUser(offlineUser); setIsLoading(false); return; }
+      return syncSession(session?.user.id);
+    });
+    // Back online: replace the remembered person with the real record.
+    const backOnline = () => {
+      if (loadedFor.current) return;
+      supabase.auth.getSession().then(({ data: { session } }) => { if (session) void syncSession(session.user.id); });
+    };
+    window.addEventListener('online', backOnline);
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
+        forgetStaff();
         loadedFor.current = null;
         setCurrentUser(null);
       } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
@@ -89,6 +126,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', backOnline);
       subscription.unsubscribe();
     };
   }, []);
@@ -127,6 +165,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const logout = useCallback(async () => {
     await getSupabase().auth.signOut();
+    forgetStaff();
     setCurrentUser(null);
     // Full page load so no signed-in page stays in the client-side cache.
     window.location.assign('/login');

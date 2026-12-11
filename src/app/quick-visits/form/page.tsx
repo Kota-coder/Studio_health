@@ -14,10 +14,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { ImageAttachments } from '@/components/registration/image-attachments';
+import { OfflineQueueBar, useOfflineQueue } from '@/components/offline-queue';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { camps as campsRepo, quickVisits as visitsRepo, testCatalog } from '@/lib/data';
 import { formatINR } from '@/lib/format';
+import { enqueue, offlineSupported } from '@/lib/offline/queue';
+import { isNetworkError, loadRefData, saveRefData } from '@/lib/offline/refdata';
 import { sellingPriceOf } from '@/lib/pricing';
 import { uploadNewImages } from '@/lib/storage';
 import { bmi, isCardiacTest, vitalFlags } from '@/lib/vitals';
@@ -72,9 +75,25 @@ export default function QuickVisitFormPage() {
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [savedCount, setSavedCount] = useState(0);
+  const queue = useOfflineQueue();
 
   useEffect(() => {
-    Promise.all([campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null)])
+    // Camps and the price list are kept on the device so this screen also opens without internet.
+    const load = async () => {
+      // No connection: don't wait for the database client to give up, use what was saved.
+      const offlineData = !editId && !navigator.onLine ? loadRefData() : null;
+      if (offlineData) return [offlineData.camps, offlineData.tests, null] as const;
+      try {
+        const [c, tests, visit] = await Promise.all([campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null)]);
+        saveRefData(c, tests);
+        return [c, tests, visit] as const;
+      } catch (error) {
+        const saved = !editId && isNetworkError(error) ? loadRefData() : null;
+        if (!saved) throw error;
+        return [saved.camps, saved.tests, null] as const;
+      }
+    };
+    load()
       .then(([c, tests, visit]) => {
         setCamps(c.filter(x => x.active || x.id === visit?.campId));
         setCatalog(tests.filter(x => x.serviceType !== 'Room'));
@@ -94,7 +113,7 @@ export default function QuickVisitFormPage() {
           setFee(String(visit.fee)); setFeeTouched(true); setFeePaid(visit.feePaid);
         }
       })
-      .catch(() => toast({ title: t('Error'), description: t('Could not load the form.'), variant: 'destructive' }))
+      .catch(error => toast({ title: t('Error'), description: isNetworkError(error) ? t('Open this screen once with internet first, so the camps and test prices can be kept for offline use.') : t('Could not load the form.'), variant: 'destructive' }))
       .finally(() => setLoading(false));
   }, [editId, router, toast, t]);
 
@@ -146,26 +165,46 @@ export default function QuickVisitFormPage() {
     setErrors(problems);
     if (problems.length) { toast({ title: t('Check the form'), description: problems[0], variant: 'destructive' }); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setSaving(true);
-    try {
-      const attachments = await uploadNewImages(ecgImages, 'quick-visits');
-      const data: Omit<QuickVisit, 'id'> = {
-        campId: visitType === 'Camp' ? campId : null, visitType, visitDate, name: f.name.trim(),
-        age: num(f.age), gender: f.gender || '', mobileNumber: f.mobile.trim(),
-        bpSystolic: num(f.sys), bpDiastolic: num(f.dia), pulse: num(f.pulse), temperatureF: num(f.temp), spo2: num(f.spo2),
-        weightKg: num(f.weight), heightCm: num(f.height), bloodSugar: num(f.sugar), sugarType: num(f.sugar) === null ? '' : f.sugarType,
-        ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: chosen, notes: f.notes.trim(), advice: f.advice.trim(),
-        followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
-        attachments, fee: num(fee) ?? 0, feePaid: (num(fee) ?? 0) > 0 && feePaid,
-      };
-      const saved = existing ? await visitsRepo.update(existing.id, data) : await visitsRepo.create(data);
-      toast({ title: t('Saved'), description: f.name.trim() });
-      if (then === 'print') { router.push(`/quick-visits/print?id=${saved.id}`); return; }
-      if (then === 'list' || existing) { router.push('/quick-visits'); return; }
+    const build = (attachments: string[]): Omit<QuickVisit, 'id'> => ({
+      campId: visitType === 'Camp' ? campId : null, visitType, visitDate, name: f.name.trim(),
+      age: num(f.age), gender: f.gender || '', mobileNumber: f.mobile.trim(),
+      bpSystolic: num(f.sys), bpDiastolic: num(f.dia), pulse: num(f.pulse), temperatureF: num(f.temp), spo2: num(f.spo2),
+      weightKg: num(f.weight), heightCm: num(f.height), bloodSugar: num(f.sugar), sugarType: num(f.sugar) === null ? '' : f.sugarType,
+      ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: chosen, notes: f.notes.trim(), advice: f.advice.trim(),
+      followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
+      attachments, fee: num(fee) ?? 0, feePaid: (num(fee) ?? 0) > 0 && feePaid,
+    });
+    const clearForNext = () => {
       setF(EMPTY);
       setEcgImages([]); setChosen([]); setTestSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
       setSavedCount(c => c + 1);
       setSaving(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    // No connection: keep the visit, locked, on this device; it is sent when the internet is back.
+    const saveOnDevice = async () => {
+      if (!offlineSupported()) { toast({ title: t('This browser cannot save visits without internet.'), variant: 'destructive' }); setSaving(false); return; }
+      if (!(await queue.ask())) { setSaving(false); return; }
+      await enqueue(build(ecgImages));
+      await queue.refresh();
+      toast({ title: t('Saved on this device'), description: t('{name} will be sent when you are back online.', { name: f.name.trim() }) });
+      clearForNext();
+    };
+    try {
+      if (!existing && !navigator.onLine) { await saveOnDevice(); return; }
+      let saved: QuickVisit;
+      try {
+        const attachments = await uploadNewImages(ecgImages, 'quick-visits');
+        const data = build(attachments);
+        saved = existing ? await visitsRepo.update(existing.id, data) : await visitsRepo.create(data);
+      } catch (error) {
+        if (!existing && isNetworkError(error)) { await saveOnDevice(); return; }
+        throw error;
+      }
+      toast({ title: t('Saved'), description: f.name.trim() });
+      if (then === 'print') { router.push(`/quick-visits/print?id=${saved.id}`); return; }
+      if (then === 'list' || existing) { router.push('/quick-visits'); return; }
+      clearForNext();
     } catch (error) {
       toast({ title: t('Could not save the visit'), description: error instanceof Error ? error.message : undefined, variant: 'destructive' });
       setSaving(false);
@@ -181,6 +220,9 @@ export default function QuickVisitFormPage() {
       <PageHeader icon={HeartPulse} back={{ href: '/quick-visits', label: t('Quick Visits') }}
         title={existing ? t('Edit Quick Visit') : t('Quick Visit')}
         description={savedCount > 0 ? t('{count} saved in this sitting. Next person:', { count: savedCount }) : t('A fast check-up: who, vitals, ECG, tests and advice on one screen.')} />
+
+      <OfflineQueueBar queue={queue} />
+      {queue.dialog}
 
       {errors.length > 0 && (
         <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
@@ -365,10 +407,18 @@ export default function QuickVisitFormPage() {
         </CardContent>
       </Card>
 
-      <div className="sticky bottom-0 -mx-4 flex flex-wrap justify-end gap-2 border-t bg-background/95 p-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
-        <Button type="button" variant="outline" disabled={saving} onClick={() => save('print')}><Printer className="mr-2 h-4 w-4" /> {t('Save & print')}</Button>
-        {!existing && <Button type="button" variant="secondary" disabled={saving} onClick={() => save('next')}><SkipForward className="mr-2 h-4 w-4" /> {t('Save & next')}</Button>}
-        <Button type="button" disabled={saving} onClick={() => save('list')}><Save className="mr-2 h-4 w-4" /> {saving ? t('Saving...') : t('Save')}</Button>
+      <div className="sticky bottom-0 z-10 -mx-4 border-t bg-background/95 p-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
+        {queue.online ? (
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:justify-end">
+            <Button type="button" variant="outline" className="px-2" disabled={saving} onClick={() => save('print')}><Printer className="mr-1 h-4 w-4 shrink-0 sm:mr-2" /> {t('Save & print')}</Button>
+            {!existing ? <Button type="button" variant="secondary" className="px-2" disabled={saving} onClick={() => save('next')}><SkipForward className="mr-1 h-4 w-4 shrink-0 sm:mr-2" /> {t('Save & next')}</Button> : <span className="sm:hidden" />}
+            <Button type="button" className="px-2" disabled={saving} onClick={() => save('list')}><Save className="mr-1 h-4 w-4 shrink-0 sm:mr-2" /> {saving ? t('Saving...') : t('Save')}</Button>
+          </div>
+        ) : (
+          <div className="flex sm:justify-end">
+            <Button type="button" className="w-full sm:w-auto" disabled={saving} onClick={() => save('next')}><Save className="mr-2 h-4 w-4" /> {saving ? t('Saving...') : t('Save on this device & next')}</Button>
+          </div>
+        )}
       </div>
     </PageBody>
   );
