@@ -92,12 +92,12 @@ export default function VisitPrint() {
           <section>
             <h2 className="mb-1 font-semibold">Tests</h2>
             <p className="text-sm">{visit.tests.map(x => x.name).join(', ')}</p>
-            {visit.tests.some(x => (x.findings ?? []).length > 0) && (
+            {visit.tests.some(x => x.result || (x.findings ?? []).length > 0) && (
               <div className="mt-2 grid gap-2">
-                {visit.tests.filter(x => (x.findings ?? []).length > 0).map(x => (
+                {visit.tests.filter(x => x.result || (x.findings ?? []).length > 0).map(x => (
                   <div key={x.testId} className="text-sm">
-                    <p className="font-medium">{x.name}</p>
-                    <ul className="ml-4 list-disc">{(x.findings ?? []).map((fd, i) => <li key={i}>{fd.label}: {fd.value}</li>)}</ul>
+                    <p className="font-medium">{x.name}{x.result ? <span className="font-normal"> — {x.result}</span> : null}</p>
+                    {(x.findings ?? []).length > 0 && <ul className="ml-4 list-disc">{(x.findings ?? []).map((fd, i) => <li key={i}>{fd.label}: {fd.value}</li>)}</ul>}
                   </div>
                 ))}
               </div>

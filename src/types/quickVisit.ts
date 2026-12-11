@@ -23,6 +23,7 @@ export interface QuickVisitTest {
   price: number;
   // Findings entered with a care note template (Care Note Templates): the template used, the values by
   // field id (to edit them again) and the same as label/value pairs (to print and export without it).
+  result?: string; // what the test showed, typed on the visit (e.g. "ST changes in V4–V6")
   templateId?: string;
   templateName?: string;
   templateFieldsData?: Record<string, string | number>;
