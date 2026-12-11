@@ -718,7 +718,7 @@ update public.medical_test_catalog
 alter table public.medical_test_catalog alter column service_type set default 'Lab Test';
 alter table public.medical_test_catalog drop constraint if exists medical_test_catalog_service_type_check;
 alter table public.medical_test_catalog add constraint medical_test_catalog_service_type_check
-  check (service_type is null or service_type in ('Lab Test', 'Radiology', 'Procedure'));
+  check (service_type is null or service_type in ('Lab Test', 'Radiology', 'Procedure', 'Room'));
 
 -- Billing codes: every bill gets a short code by kind (PHA pharmacy, LAB lab test, RAD
 -- radiology, TRT treatment and consultation) that can be given to the pharmacist, the payment

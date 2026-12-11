@@ -1,4 +1,4 @@
-export type ServiceType = 'Lab Test' | 'Radiology' | 'Procedure';
+export type ServiceType = 'Lab Test' | 'Radiology' | 'Procedure' | 'Room';
 
 // One result parameter of a test template, e.g. Hemoglobin, g/dL, normal 12–16.
 export interface TestParameter {

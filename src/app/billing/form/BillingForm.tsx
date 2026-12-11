@@ -186,9 +186,12 @@ export default function BillingForm() {
     return key ? pharmacyItems.find(m => m.name.trim().toLowerCase() === key) : undefined;
   };
 
+  // Bed / ICU bills offer the hospital's room charges; the other kinds offer everything else on the price list.
+  const isRoomBill = billCategory === 'Room';
+  const offeredPrices = priceList.filter(test => (test.serviceType === 'Room') === isRoomBill);
   const priceItemNamed = (name: string) => {
     const key = name.trim().toLowerCase();
-    return key ? priceList.find(test => test.name.trim().toLowerCase() === key) : undefined;
+    return key ? offeredPrices.find(test => test.name.trim().toLowerCase() === key) : undefined;
   };
 
   const handleItemChange = (index: number, field: 'description' | 'quantity' | 'unitPrice', value: string) => {
@@ -429,13 +432,10 @@ export default function BillingForm() {
               <datalist id="pharmacyItemNames">
                 {pharmacyItems.map(m => <option key={m.id} value={m.name}>{`${formatINR(sellingPriceOf(m))}${m.unitOfMeasure ? ` / ${m.unitOfMeasure}` : ''}${m.drugSchedule ? ` · ${m.drugSchedule}` : ''}`}</option>)}
               </datalist>
-            ) : billCategory === 'Room' ? (
-              <datalist id="priceListNames">
-                {ROOM_CHARGES.map(name => <option key={name} value={name} />)}
-              </datalist>
             ) : (
               <datalist id="priceListNames">
-                {priceList.map(test => <option key={test.id} value={test.name}>{formatINR(sellingPriceOf(test))}</option>)}
+                {isRoomBill && offeredPrices.length === 0 && ROOM_CHARGES.map(name => <option key={name} value={name} />)}
+                {offeredPrices.map(test => <option key={test.id} value={test.name}>{formatINR(sellingPriceOf(test))}</option>)}
               </datalist>
             )}
             {billItems.map((item, index) => {
@@ -448,8 +448,8 @@ export default function BillingForm() {
                   <div className="col-span-4 sm:col-span-1">
                     <Label htmlFor={`itemDesc-${index}`}>Description *</Label>
                     <Input id={`itemDesc-${index}`} value={item.description} onChange={e => handleItemChange(index, 'description', e.target.value)}
-                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : billCategory === 'Room' ? t('Bed, room or ICU charge') : priceList.length > 0 ? t('Service name (pick from the price list)') : 'Service / item name'}
-                      list={isPharmacy ? (pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined) : (billCategory === 'Room' || priceList.length > 0 ? 'priceListNames' : undefined)} autoComplete="off" />
+                      placeholder={isPharmacy ? 'Start typing a pharmacy item' : isRoomBill ? t('Bed, room or ICU charge (pick from the price list)') : offeredPrices.length > 0 ? t('Service name (pick from the price list)') : 'Service / item name'}
+                      list={isPharmacy ? (pharmacyItems.length > 0 ? 'pharmacyItemNames' : undefined) : (isRoomBill || offeredPrices.length > 0 ? 'priceListNames' : undefined)} autoComplete="off" />
                     {linked === null && <p className="mt-1 text-xs text-muted-foreground">Not a pharmacy item, so stock won&apos;t change.</p>}
                     {isPharmacy && item.drugSchedule && item.drugSchedule !== 'OTC' && (
                       <p className="mt-1 text-xs text-muted-foreground">{t('Schedule {s}', { s: item.drugSchedule })}</p>

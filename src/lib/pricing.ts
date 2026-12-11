@@ -53,6 +53,7 @@ export const SERVICE_TYPES: Array<{ value: ServiceType; label: string; category:
   { value: 'Lab Test', label: 'Lab test', category: 'Lab' },
   { value: 'Radiology', label: 'Radiology', category: 'Radiology' },
   { value: 'Procedure', label: 'Procedure / treatment', category: 'Treatment' },
+  { value: 'Room', label: 'Bed / ICU charge (per day)', category: 'Room' },
 ];
 export const categoryForService = (type?: string | null): BillCategory => SERVICE_TYPES.find(s => s.value === type)?.category ?? 'Lab';
 export const isServiceType = (value: string): value is ServiceType => SERVICE_TYPES.some(s => s.value === value);
@@ -62,6 +63,7 @@ export function parseServiceType(text?: string): ServiceType | undefined {
   if (!key) return undefined;
   if (/^lab/.test(key)) return 'Lab Test';
   if (/radio|imaging|x-?ray|scan/.test(key)) return 'Radiology';
+  if (/bed|icu|room|ward/.test(key)) return 'Room';
   if (/proc|treat|surg|consult/.test(key)) return 'Procedure';
   return undefined;
 }
@@ -73,6 +75,6 @@ export const BILL_CATEGORIES: Array<{ value: BillCategory; label: string; prefix
   { value: 'Treatment', label: 'Treatment / consultation', prefix: 'TRT' },
   { value: 'Room', label: 'Bed / ICU', prefix: 'BED' },
 ];
-// Common room charges, offered as suggestions on a Bed / ICU bill (quantity is the number of days).
+// Room charges suggested on a Bed / ICU bill until the hospital has set its own prices (Setup → Medical Tests, service type Bed / ICU charge). Quantity is the number of days.
 export const ROOM_CHARGES = ['General ward bed', 'Semi-private room', 'Private room', 'Deluxe room', 'ICU bed', 'NICU bed', 'HDU bed', 'Ventilator charges', 'Oxygen', 'Nursing charges', 'Bed side procedure'];
 export const billCategoryLabel = (category?: string | null) => BILL_CATEGORIES.find(c => c.value === category)?.label ?? 'Treatment / consultation';
