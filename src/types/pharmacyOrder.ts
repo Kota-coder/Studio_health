@@ -12,7 +12,8 @@ export interface PharmacyOrderItem {
 
 export interface PharmacyOrder {
   id: string;
-  patientId: number;
+  patientId?: number | null; // empty for a quick visit's order when the person has no patient record
+  quickVisitId?: string | null;
   careNoteId?: string;
   items: PharmacyOrderItem[];
   notes?: string;

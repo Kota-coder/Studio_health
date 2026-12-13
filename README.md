@@ -352,13 +352,16 @@ database enforces the same rules with row level security.
 - A forgotten passcode cannot be recovered: **Forgot it? Erase saved visits** removes what is on the device that has not been sent.
 - This is the one place the app keeps patient details on a device. Everything else still comes from the server. Editing a visit, printing a slip and the other pages need internet.
 
+- **Medicines on a quick visit**: the Medicines card (shown while Pharmacy and Pharmacy Orders are on) lets the doctor pick medicines from the pharmacy list and write the dose. Saving the visit sends them to the pharmacy as an ordinary **Pharmacy Order**; the pharmacist dispenses it from the usual batch stock (earliest expiry first) and that makes a **separate pharmacy bill**, collected at the pharmacy. The person need not be a registered patient: the order carries their name, and shows as *Quick visit* in the pharmacy queue. Changing the medicines changes the order while it is waiting; once dispensed, later edits don't make another order. Medicines print on the slip and export in the CSV, and work offline like the rest of the visit. The schema file must be re-run for this.
+
 ### Light setup for clinics and camps
 
 Most visits are quick: an outpatient seen by a doctor, or a person at a camp, with vitals, an ECG, a few tests and a
 small fee. Only a few patients are admitted. **Hospital Profile → Menus and features** has a one-click **Clinic &
-camps (light)** setting that keeps Quick Visits, camps, billing and the test price list, and switches off what only
-admitted patients use (lab and pharmacy queues, stock, vendors, insurance, departments, duty roster, referrals and
-payments out). **Full hospital** turns everything back on. Switched-off features are skipped by the database too, so
+camps (light)** setting that keeps Quick Visits, camps, billing, the test price list and the **pharmacy** (pharmacy
+list, orders, inventory, vendors and vendor bills, so visit prescriptions can be dispensed from real stock), and
+switches off what only admitted patients use (lab queue, materials, returns, insurance, departments, duty roster,
+referrals and payments out). **Full hospital** turns everything back on. Switched-off features are skipped by the database too, so
 the dashboard does less work. The dashboard starts with **Seen today** (outpatients, camps, follow-ups).
 
 ### Vitals (Setup → Vitals)

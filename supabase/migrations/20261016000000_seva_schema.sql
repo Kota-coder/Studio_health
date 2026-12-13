@@ -3577,6 +3577,75 @@ $$;
 grant execute on function public.record_vendor_bill(jsonb, jsonb, jsonb) to authenticated;
 
 -- -----------------------------------------------------------------------------
+-- Medicines prescribed on a quick visit go to the pharmacy
+-- -----------------------------------------------------------------------------
+-- A quick visit lists the medicines prescribed ([{medicationId, medicationName, dosage}]). They
+-- become an ordinary pharmacy order that the pharmacy dispenses from the usual batch stock, which
+-- makes a separate pharmacy bill. The person need not be a registered patient: the order then
+-- belongs to the visit (quick_visit_id) and carries the name.
+alter table public.quick_visits add column if not exists medicines jsonb not null default '[]'::jsonb;
+alter table public.pharmacy_orders alter column patient_id drop not null;
+alter table public.pharmacy_orders add column if not exists quick_visit_id text references public.quick_visits (id) on delete set null;
+alter table public.pharmacy_orders add column if not exists patient_name text;
+create unique index if not exists pharmacy_orders_visit_open_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null and status = 'Requested';
+create index if not exists pharmacy_orders_visit_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null;
+do $$ begin
+  alter table public.pharmacy_orders add constraint pharmacy_orders_who_check check (patient_id is not null or quick_visit_id is not null);
+exception when duplicate_object then null; end $$;
+
+-- Keeps the visit's open pharmacy order in step with its medicines: sent when medicines are added,
+-- changed while it is still waiting, withdrawn when they are all removed. Once the pharmacy has
+-- dispensed it, the visit's medicines no longer make another order.
+create or replace function public.quick_visit_sync_order() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  meds jsonb := coalesce(new.medicines, '[]'::jsonb);
+  open_id uuid;
+  done_id uuid;
+begin
+  if jsonb_typeof(meds) <> 'array' then return null; end if;
+  select id into open_id from public.pharmacy_orders where quick_visit_id = new.id and status = 'Requested';
+  if jsonb_array_length(meds) = 0 then
+    if open_id is not null then update public.pharmacy_orders set status = 'Cancelled' where id = open_id; end if;
+    return null;
+  end if;
+  if open_id is not null then
+    update public.pharmacy_orders set items = meds, patient_id = new.converted_patient_id, patient_name = new.name
+     where id = open_id and (items is distinct from meds or patient_id is distinct from new.converted_patient_id or patient_name is distinct from new.name);
+    return null;
+  end if;
+  select id into done_id from public.pharmacy_orders where quick_visit_id = new.id and status = 'Dispensed' limit 1;
+  if done_id is null then
+    insert into public.pharmacy_orders (patient_id, quick_visit_id, patient_name, items, notes, requested_by_staff_id)
+    values (new.converted_patient_id, new.id, new.name, meds, 'From a quick visit' || case when new.advice <> '' then ': ' || new.advice else '' end, new.created_by_staff_id);
+  end if;
+  return null;
+end
+$$;
+drop trigger if exists quick_visits_sync_order on public.quick_visits;
+create trigger quick_visits_sync_order after insert or update of medicines, converted_patient_id, name on public.quick_visits
+  for each row execute function public.quick_visit_sync_order();
+
+-- The pharmacists are told about a new order by the visitor's name when there is no patient record.
+create or replace function public.notify_pharmacy_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  name text := coalesce((select first_name || ' ' || last_name from public.patients where id = new.patient_id), new.patient_name, 'Quick visit');
+  medicines text := (select string_agg(item ->> 'medicationName', ', ') from jsonb_array_elements(new.items) item);
+  link text := case when new.patient_id is null then '/pharmacy-orders' else '/patients/' || lpad(new.patient_id::text, 3, '0') end;
+begin
+  if tg_op = 'INSERT' then
+    perform public.notify(public.staff_for_duty('dispense'), 'pharmacy_order', 'New pharmacy order', name || ' · ' || coalesce(medicines, ''), '/pharmacy-orders');
+  elsif old.status is distinct from 'Dispensed' and new.status = 'Dispensed' then
+    perform public.notify(array[new.requested_by_staff_id], 'dispensed', 'Medicines dispensed', name || ' · ' || coalesce(medicines, ''), case when new.patient_id is null then '/pharmacy-orders' else link || '?tab=medicines' end);
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
+
+-- -----------------------------------------------------------------------------
 -- Speed for the everyday screens
 -- -----------------------------------------------------------------------------
 -- Quick visits are read newest first, usually for a date range: one index serves the order and the range.

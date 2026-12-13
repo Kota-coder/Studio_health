@@ -90,6 +90,12 @@ export default function VisitPrint() {
 
         {visit.tests.length > 0 && (
           <section>
+            {(visit.medicines ?? []).length > 0 && (
+              <div className="mb-3">
+                <h2 className="mb-1 font-semibold">Medicines</h2>
+                <ul className="text-sm">{(visit.medicines ?? []).map(m => <li key={m.medicationId}><span className="font-medium">{m.medicationName}</span>{m.dosage ? ` — ${m.dosage}` : ''}</li>)}</ul>
+                <p className="mt-1 text-xs">Collect these from the pharmacy.</p>
+              </div>)}
             <h2 className="mb-1 font-semibold">Tests</h2>
             <p className="text-sm">{visit.tests.map(x => x.name).join(', ')}</p>
             {visit.tests.some(x => x.result || (x.findings ?? []).length > 0) && (

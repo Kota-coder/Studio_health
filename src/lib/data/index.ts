@@ -248,7 +248,7 @@ const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
   ...v,
   age: numberOrNull(v.age), bpSystolic: numberOrNull(v.bpSystolic), bpDiastolic: numberOrNull(v.bpDiastolic), pulse: numberOrNull(v.pulse),
   temperatureF: numberOrNull(v.temperatureF), spo2: numberOrNull(v.spo2), weightKg: numberOrNull(v.weightKg), heightCm: numberOrNull(v.heightCm),
-  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
+  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], medicines: v.medicines ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
 });
 export const quickVisits = {
   ...quickVisitTable,
@@ -1141,7 +1141,7 @@ export const pharmacyOrders = invalidatesOnWrite({
 
   async create(order: { patientId: number; careNoteId?: string; items: PharmacyOrderItem[]; notes?: string }): Promise<PharmacyOrder> {
     const row = check(await db().from('pharmacy_orders').insert(toRow(order)).select().single());
-    await addAuditEntry('patient', order.patientId, 'Sent to Pharmacy', `Medicines sent to the pharmacy: ${order.items.map(i => i.medicationName).join(', ')}.`);
+    if (order.patientId != null) await addAuditEntry('patient', order.patientId, 'Sent to Pharmacy', `Medicines sent to the pharmacy: ${order.items.map(i => i.medicationName).join(', ')}.`);
     return pharmacyOrderFromRow(row as Row);
   },
 
@@ -1160,7 +1160,7 @@ export const pharmacyOrders = invalidatesOnWrite({
     if (items.length === 0) throw new Error('Enter a quantity for at least one medicine.');
     const dosages = lines.filter(l => l.dosage).map(l => `${l.medicationName} - ${l.dosage}`).join('; ');
     const fields: Omit<Bill, 'id' | 'createdAt' | 'auditLog'> = {
-      patientId: order.patientId, patientName, billDate: toDMY(new Date()), billType: 'Pharmacy', items,
+      patientId: order.patientId ?? null, patientName, billDate: toDMY(new Date()), billType: 'Pharmacy', items,
       totalAmount: items.reduce((sum, item) => sum + item.total, 0), paymentMethod: '', paymentStatus: 'Unpaid',
       notes: `Dispensed for pharmacy order${order.requestedByStaffName ? ` from ${order.requestedByStaffName}` : ''}.${dosages ? ` Dosages: ${dosages}` : ''}`,
     };
@@ -1180,7 +1180,7 @@ export const pharmacyOrders = invalidatesOnWrite({
   async cancel(order: PharmacyOrder): Promise<void> {
     const rows = check(await db().from('pharmacy_orders').update({ status: 'Cancelled' }).eq('id', order.id).eq('status', 'Requested').select('id')) as Row[];
     if (rows.length === 0) throw new Error('This order is no longer waiting.');
-    await addAuditEntry('patient', order.patientId, 'Pharmacy Order Cancelled', `Pharmacy order cancelled: ${order.items.map(i => i.medicationName).join(', ')}.`);
+    if (order.patientId != null) await addAuditEntry('patient', order.patientId, 'Pharmacy Order Cancelled', `Pharmacy order cancelled: ${order.items.map(i => i.medicationName).join(', ')}.`);
   },
 }, ['create', 'dispense', 'cancel'], ['pharmacy:', 'summary:', 'dashboard:']);
 

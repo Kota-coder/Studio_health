@@ -160,7 +160,7 @@ export default function DashboardPage() {
   // Medicines waiting at the pharmacy, by patient.
   const pharmacyByPatient = useMemo(() => {
     const map = new Map<number, string[]>();
-    for (const o of pharmacyWaiting) map.set(o.patientId, [...(map.get(o.patientId) ?? []), ...o.items.map(i => i.medicationName)]);
+    for (const o of pharmacyWaiting) if (o.patientId != null) map.set(o.patientId, [...(map.get(o.patientId) ?? []), ...o.items.map(i => i.medicationName)]);
     return map;
   }, [pharmacyWaiting]);
 

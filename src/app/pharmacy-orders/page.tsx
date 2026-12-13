@@ -78,13 +78,13 @@ export default function PharmacyOrdersPage() {
 
   const term = search.trim().toLowerCase();
   const list = (view === 'waiting' ? waiting : done ?? [])
-    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || patientDisplayId(o.patientId).includes(term)
+    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || (o.patientId != null && patientDisplayId(o.patientId).includes(term))
       || (o.bill?.code ?? '').toLowerCase().includes(term));
 
   return (
     <PageBody>
       <PageHeader icon={ClipboardList} title={t('Pharmacy Orders')}
-        description={t('Medicines sent to the pharmacy from patient pages. Dispensing makes the pharmacy bill and takes the medicines out of stock.')} />
+        description={t('Medicines sent to the pharmacy from patient pages and quick visits. Dispensing makes the pharmacy bill and takes the medicines out of stock.')} />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap gap-2" role="tablist">
@@ -111,9 +111,13 @@ export default function PharmacyOrdersPage() {
               {list.map(order => (
                 <li key={order.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 space-y-1">
-                    <Link href={`/patients/${patientDisplayId(order.patientId)}`} className="text-xs font-medium text-primary underline-offset-2 hover:underline">
-                      {order.patientName ?? t('Patient')} · {patientDisplayId(order.patientId)}
-                    </Link>
+                    {order.patientId != null ? (
+                      <Link href={`/patients/${patientDisplayId(order.patientId)}`} className="text-xs font-medium text-primary underline-offset-2 hover:underline">
+                        {order.patientName ?? t('Patient')} · {patientDisplayId(order.patientId)}
+                      </Link>
+                    ) : (
+                      <p className="text-xs font-medium">{order.patientName ?? t('Patient')} · <span className="text-muted-foreground">{t('Quick visit')}</span></p>
+                    )}
                     <ul className="space-y-0.5">
                       {order.items.map((item, i) => (
                         <li key={i} className="break-words">

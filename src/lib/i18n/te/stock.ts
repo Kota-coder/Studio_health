@@ -746,4 +746,10 @@ export const STOCK: Record<string, string> = {
   'No photo of this bill was kept.': 'ఈ బిల్లు ఫోటో భద్రపరచలేదు.',
   'Take a picture of the bill (or choose one) to keep with this record. A bill read with Scan invoice is kept here automatically.': 'ఈ రికార్డుతో ఉంచడానికి బిల్లు ఫోటో తీయండి (లేదా ఎంచుకోండి). ఇన్‌వాయిస్ స్కాన్ చేసిన బిల్లు ఇక్కడ ఆటోమేటిక్‌గా భద్రపరచబడుతుంది.',
   'Supplier invoices. Medicine lines become batches in stock, and the pharmacy list, materials and vendors are filled in from the bill.': 'సరఫరాదారు ఇన్‌వాయిస్‌లు. మందుల లైన్లు స్టాక్‌లో బ్యాచ్‌లవుతాయి; ఫార్మసీ జాబితా, మెటీరియల్స్, వెండర్లు బిల్లు నుండి నిండుతాయి.',
+  'Search medicines': 'మందులను వెతకండి',
+  'No medicines prescribed.': 'మందులు సూచించలేదు.',
+  'Prescribe medicines from the pharmacy list. Saving sends them to the pharmacy, which dispenses them from stock and makes a separate bill.': 'ఫార్మసీ జాబితా నుండి మందులు సూచించండి. సేవ్ చేస్తే అవి ఫార్మసీకి వెళ్తాయి; ఫార్మసీ స్టాక్ నుండి ఇచ్చి వేరే బిల్లు చేస్తుంది.',
+  'Not in the pharmacy list. Add it under Pharmacy, or write it in the notes.': 'ఫార్మసీ జాబితాలో లేదు. ఫార్మసీ కింద చేర్చండి, లేదా నోట్స్‌లో రాయండి.',
+  'e.g., 1 tablet twice daily for 5 days': 'ఉదా., రోజుకు రెండుసార్లు 1 మాత్ర, 5 రోజులు',
+  'Medicines sent to the pharmacy from patient pages and quick visits. Dispensing makes the pharmacy bill and takes the medicines out of stock.': 'రోగి పేజీల నుండి మరియు క్విక్ విజిట్‌ల నుండి ఫార్మసీకి పంపిన మందులు. ఇవ్వడం వల్ల ఫార్మసీ బిల్లు తయారై మందులు స్టాక్ నుండి తగ్గుతాయి.',
 };
