@@ -1145,6 +1145,19 @@ export const pharmacyOrders = invalidatesOnWrite({
     return pharmacyOrderFromRow(row as Row);
   },
 
+  // A counter sale to someone who is not a patient of the hospital, often on a prescription from
+  // elsewhere. It is an ordinary pharmacy order (made by the pharmacy), dispensed the usual way.
+  async createWalkIn(sale: { customerName: string; mobile?: string; prescriber?: string; items: PharmacyOrderItem[] }): Promise<PharmacyOrder> {
+    const customerName = sale.customerName.trim();
+    if (!customerName) throw new Error("Enter the customer's name.");
+    if (sale.items.length === 0) throw new Error('Add at least one medicine.');
+    const row = check(await db().from('pharmacy_orders').insert(toRow({
+      walkIn: true, patientName: customerName, customerMobile: sale.mobile?.trim() || undefined,
+      prescriber: sale.prescriber?.trim() || undefined, items: sale.items,
+    })).select().single());
+    return pharmacyOrderFromRow(row as Row);
+  },
+
   // Dispenses an order: makes its pharmacy bill (Unpaid; taking the medicines out of stock)
   // and marks the order dispensed. Items with quantity 0 are left out of the bill. Each line
   // is charged at its selling price, with the list price kept so the discount shows. Returns
@@ -1162,7 +1175,9 @@ export const pharmacyOrders = invalidatesOnWrite({
     const fields: Omit<Bill, 'id' | 'createdAt' | 'auditLog'> = {
       patientId: order.patientId ?? null, patientName, billDate: toDMY(new Date()), billType: 'Pharmacy', items,
       totalAmount: items.reduce((sum, item) => sum + item.total, 0), paymentMethod: '', paymentStatus: 'Unpaid',
-      notes: `Dispensed for pharmacy order${order.requestedByStaffName ? ` from ${order.requestedByStaffName}` : ''}.${dosages ? ` Dosages: ${dosages}` : ''}`,
+      notes: order.walkIn
+        ? `Walk-in sale.${order.prescriber ? ` Prescribed by ${order.prescriber}.` : ''}${order.customerMobile ? ` Mobile ${order.customerMobile}.` : ''}${dosages ? ` Dosages: ${dosages}` : ''}`
+        : `Dispensed for pharmacy order${order.requestedByStaffName ? ` from ${order.requestedByStaffName}` : ''}.${dosages ? ` Dosages: ${dosages}` : ''}`,
     };
     const bill = billFromRow(check(await db().from('bills').insert(toRow(fields)).select().single()) as Row);
     const updated = check(await db().from('pharmacy_orders')
@@ -1182,7 +1197,7 @@ export const pharmacyOrders = invalidatesOnWrite({
     if (rows.length === 0) throw new Error('This order is no longer waiting.');
     if (order.patientId != null) await addAuditEntry('patient', order.patientId, 'Pharmacy Order Cancelled', `Pharmacy order cancelled: ${order.items.map(i => i.medicationName).join(', ')}.`);
   },
-}, ['create', 'dispense', 'cancel'], ['pharmacy:', 'summary:', 'dashboard:']);
+}, ['create', 'createWalkIn', 'dispense', 'cancel'], ['pharmacy:', 'summary:', 'dashboard:']);
 
 // ---------------------------------------------------------------------------
 // Bills

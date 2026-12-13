@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from '@/components/app-link';
 import { formatDistanceToNowStrict, parseISO } from 'date-fns';
-import { ClipboardList, IndianRupee, PackageCheck, Printer, X } from 'lucide-react';
+import { ClipboardList, IndianRupee, PackageCheck, Printer, ShoppingBag, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { RefreshStamp } from '@/components/refresh-stamp';
 import { DispenseDialog } from '@/components/pharmacy/dispense-dialog';
+import { WalkInDialog } from '@/components/pharmacy/walk-in-dialog';
 import { useFormat, useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useWorkflow } from '@/hooks/use-workflow';
@@ -38,6 +39,7 @@ export default function PharmacyOrdersPage() {
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dispensing, setDispensing] = useState<PharmacyOrder | null>(null);
+  const [walkInOpen, setWalkInOpen] = useState(false);
 
   const load = useCallback(async (refresh = false) => {
     if (refresh) { invalidate('pharmacy:'); setDone(null); }
@@ -78,13 +80,14 @@ export default function PharmacyOrdersPage() {
 
   const term = search.trim().toLowerCase();
   const list = (view === 'waiting' ? waiting : done ?? [])
-    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || (o.patientId != null && patientDisplayId(o.patientId).includes(term))
+    .filter(o => !term || (o.patientName ?? '').toLowerCase().includes(term) || (o.customerMobile ?? '').includes(term) || (o.patientId != null && patientDisplayId(o.patientId).includes(term))
       || (o.bill?.code ?? '').toLowerCase().includes(term));
 
   return (
     <PageBody>
       <PageHeader icon={ClipboardList} title={t('Pharmacy Orders')}
-        description={t('Medicines sent to the pharmacy from patient pages and quick visits. Dispensing makes the pharmacy bill and takes the medicines out of stock.')} />
+        description={t('Medicines sent to the pharmacy from patient pages and quick visits, and walk-in sales. Dispensing makes the pharmacy bill and takes the medicines out of stock.')}
+        actions={canProcessPharmacy ? <Button onClick={() => setWalkInOpen(true)}><ShoppingBag className="mr-2 h-4 w-4" /> {t('Walk-in sale')}</Button> : undefined} />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap gap-2" role="tablist">
@@ -116,7 +119,7 @@ export default function PharmacyOrdersPage() {
                         {order.patientName ?? t('Patient')} · {patientDisplayId(order.patientId)}
                       </Link>
                     ) : (
-                      <p className="text-xs font-medium">{order.patientName ?? t('Patient')} · <span className="text-muted-foreground">{t('Quick visit')}</span></p>
+                      <p className="text-xs font-medium">{order.patientName ?? t('Patient')} · <span className="text-muted-foreground">{order.walkIn ? t('Walk-in') : t('Quick visit')}</span>{order.customerMobile ? <span className="text-muted-foreground"> · {order.customerMobile}</span> : null}</p>
                     )}
                     <ul className="space-y-0.5">
                       {order.items.map((item, i) => (
@@ -130,6 +133,7 @@ export default function PharmacyOrdersPage() {
                     <p className="text-xs text-muted-foreground">
                       {t('asked by {name}', { name: order.requestedByStaffName ?? '—' })} {formatDistanceToNowStrict(parseISO(order.createdAt), { addSuffix: true })}
                     </p>
+                    {order.prescriber && <p className="text-xs text-muted-foreground">{t('Prescribed by {name}', { name: order.prescriber })}</p>}
                     {order.notes && <p className="whitespace-pre-wrap text-xs">{order.notes}</p>}
                     {view === 'done' && order.dispensedAt && (
                       <p className="text-xs text-muted-foreground">{t('Dispensed {time} by {name}', { time: date(order.dispensedAt, 'd MMM, HH:mm'), name: order.dispensedByStaffName ?? '—' })}</p>
@@ -164,6 +168,8 @@ export default function PharmacyOrdersPage() {
           )}
         </CardContent>
       </Card>
+
+      <WalkInDialog open={walkInOpen} onOpenChange={setWalkInOpen} onCreated={order => { load(true); setDispensing(order); }} />
 
       {dispensing && (
         <DispenseDialog order={dispensing} patientName={dispensing.patientName ?? ''} open={!!dispensing}

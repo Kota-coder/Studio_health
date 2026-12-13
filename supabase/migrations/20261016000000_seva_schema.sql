@@ -1447,6 +1447,9 @@ declare
   trusted boolean := auth.role() is not distinct from 'service_role';
 begin
   if tg_op = 'INSERT' then
+    if new.walk_in and not trusted and not public.can_process_pharmacy() then
+      raise exception 'Walk-in sales are made by the pharmacy.';
+    end if;
     if not trusted or new.requested_by_staff_id is null then
       new.requested_by_staff_id := coalesce(public.current_staff_id(), new.requested_by_staff_id);
     end if;
@@ -3589,8 +3592,17 @@ alter table public.pharmacy_orders add column if not exists quick_visit_id text 
 alter table public.pharmacy_orders add column if not exists patient_name text;
 create unique index if not exists pharmacy_orders_visit_open_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null and status = 'Requested';
 create index if not exists pharmacy_orders_visit_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null;
+-- A walk-in sale: medicines sold over the counter to someone who is not a patient of the hospital,
+-- often on a prescription written elsewhere. It is made by the pharmacy and dispensed like any order.
+alter table public.pharmacy_orders add column if not exists walk_in boolean not null default false;
+alter table public.pharmacy_orders add column if not exists customer_mobile text;
+alter table public.pharmacy_orders add column if not exists prescriber text;
+alter table public.pharmacy_orders drop constraint if exists pharmacy_orders_who_check;
+alter table public.pharmacy_orders add constraint pharmacy_orders_who_check
+  check (patient_id is not null or quick_visit_id is not null or walk_in);
 do $$ begin
-  alter table public.pharmacy_orders add constraint pharmacy_orders_who_check check (patient_id is not null or quick_visit_id is not null);
+  alter table public.pharmacy_orders add constraint pharmacy_orders_walk_in_check
+    check (not walk_in or length(trim(coalesce(patient_name, ''))) > 0);
 exception when duplicate_object then null; end $$;
 
 -- Keeps the visit's open pharmacy order in step with its medicines: sent when medicines are added,
@@ -3634,6 +3646,7 @@ declare
   medicines text := (select string_agg(item ->> 'medicationName', ', ') from jsonb_array_elements(new.items) item);
   link text := case when new.patient_id is null then '/pharmacy-orders' else '/patients/' || lpad(new.patient_id::text, 3, '0') end;
 begin
+  if new.walk_in then return null; end if;
   if tg_op = 'INSERT' then
     perform public.notify(public.staff_for_duty('dispense'), 'pharmacy_order', 'New pharmacy order', name || ' · ' || coalesce(medicines, ''), '/pharmacy-orders');
   elsif old.status is distinct from 'Dispensed' and new.status = 'Dispensed' then

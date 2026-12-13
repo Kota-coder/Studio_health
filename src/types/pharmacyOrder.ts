@@ -14,6 +14,9 @@ export interface PharmacyOrder {
   id: string;
   patientId?: number | null; // empty for a quick visit's order when the person has no patient record
   quickVisitId?: string | null;
+  walkIn?: boolean; // a counter sale to someone who is not a patient of the hospital
+  customerMobile?: string | null;
+  prescriber?: string | null; // who wrote the prescription, when it came from outside
   careNoteId?: string;
   items: PharmacyOrderItem[];
   notes?: string;
