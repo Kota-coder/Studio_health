@@ -223,8 +223,8 @@ export async function loadSampleDataIntoDatabase(
     SEED_MEDICATIONS.map(({ id: _id, ...medication }, i) => ({
       ...medication,
       // cost (the vendor's price), list (quoted) and selling price (after a 5% discount on some)
-      costPrice: purchaseCost(medication.listPrice),
-      sellingPrice: i % 3 === 1 ? null : Math.round(medication.listPrice * 95) / 100,
+      costPrice: purchaseCost(medication.listPrice ?? 0),
+      sellingPrice: i % 3 === 1 ? null : Math.round((medication.listPrice ?? 0) * 95) / 100,
       drugSchedule: SAMPLE_SCHEDULES[medication.name] ?? 'H',
       additionalNotes: `${medication.additionalNotes ?? ''} ${MEDICATION_MARK}`.trim(),
       reorderLevel: 10,
@@ -244,7 +244,7 @@ export async function loadSampleDataIntoDatabase(
   await inventory.record([
     ...createdMedications.map((med, i) => ({
       kind: 'pharmacy' as const, itemId: med.id, reason: 'opening' as const, movedOn: openingDate, note: SAMPLE_MARK,
-      quantity: i < 2 ? random.int(2, 4) : random.int(25, 45), unitCost: purchaseCost(med.listPrice),
+      quantity: i < 2 ? random.int(2, 4) : random.int(25, 45), unitCost: purchaseCost(med.listPrice ?? 0),
     })),
     ...createdMaterials.map(material => ({
       kind: 'material' as const, itemId: material.id, reason: 'opening' as const, movedOn: openingDate, note: SAMPLE_MARK,
@@ -398,7 +398,7 @@ export async function loadSampleDataIntoDatabase(
             const quantity = random.int(1, 3);
             const price = sellingPriceOf(med);
             return {
-              id: `item-${k}`, description: med.name, quantity, unitPrice: price, originalUnitPrice: med.listPrice, total: price * quantity,
+              id: `item-${k}`, description: med.name, quantity, unitPrice: price, originalUnitPrice: med.listPrice ?? undefined, total: price * quantity,
               ...(med.drugSchedule ? { drugSchedule: med.drugSchedule } : {}), medicationId: med.id,
             };
           })
@@ -510,14 +510,14 @@ export async function loadSampleDataIntoDatabase(
     addPayment(monthDays + 10, {
       paymentDate: '', paymentType: 'Material', payeeId: vendor.id, payeeName: vendor.name, payeeType: 'Vendor',
       description: `Monthly consumables order`, amount: (material.listPrice ?? 0) * quantity, paymentMethod: 'UPI',
-      purchasedMaterials: [{ materialId: material.id, materialName: material.name, quantityPurchased: quantity, unitPriceAtPurchase: material.listPrice, listPriceSnapshot: material.listPrice }],
+      purchasedMaterials: [{ materialId: material.id, materialName: material.name, quantityPurchased: quantity, unitPriceAtPurchase: material.listPrice ?? 0, listPriceSnapshot: material.listPrice ?? undefined }],
     });
     const med = random.pick(createdMedications);
     const medQuantity = random.int(10, 40);
     addPayment(monthDays + 15, {
       paymentDate: '', paymentType: 'Pharmacy', payeeId: vendor.id, payeeName: vendor.name, payeeType: 'Vendor',
-      description: 'Pharmacy stock purchase', amount: purchaseCost(med.listPrice) * medQuantity, paymentMethod: 'Bank Transfer',
-      purchasedMedications: [{ medicationId: med.id, medicationName: med.name, quantityPurchased: medQuantity, unitPriceAtPurchase: purchaseCost(med.listPrice), listPriceSnapshot: med.listPrice }],
+      description: 'Pharmacy stock purchase', amount: purchaseCost(med.listPrice ?? 0) * medQuantity, paymentMethod: 'Bank Transfer',
+      purchasedMedications: [{ medicationId: med.id, medicationName: med.name, quantityPurchased: medQuantity, unitPriceAtPurchase: purchaseCost(med.listPrice ?? 0), listPriceSnapshot: med.listPrice ?? undefined }],
     });
     addPayment(monthDays + 5, {
       paymentDate: '', paymentType: 'Other', payeeName: 'Electricity Board', payeeType: 'Other',

@@ -82,12 +82,13 @@ ${input.parameters.map(p => `${p.id} | ${p.label} | ${p.type} | ${p.unit ?? ''} 
 
 // ---- Vendor (supplier) invoice: a photo or PDF becomes a draft of the invoice and its lines.
 export interface ScannedInvoiceLine {
-  productName: string; hsnCode: string; pack: string; manufacturer: string; batchNo: string;
+  productName: string; unit: string; hsnCode: string; pack: string; manufacturer: string; batchNo: string;
   expiry: string; // as printed, e.g. 08/27 or 08/2027
   quantity: number; freeQuantity: number; mrp: number | null; purchaseRate: number; discountPercent: number; gstPercent: number;
 }
 export interface ScannedInvoice {
-  vendorName: string; vendorGstin: string; vendorDrugLicences: string; invoiceNumber: string;
+  vendorName: string; vendorGstin: string; vendorDrugLicences: string; vendorAddress: string; vendorPhone: string; invoiceNumber: string;
+  category: 'Pharmacy' | 'Material' | 'Other' | ''; // what the bill is for, as far as the products show
   invoiceDate: string; // yyyy-MM-dd
   billType: 'Cash' | 'Credit' | ''; discountAmount: number; totalAmount: number | null; lines: ScannedInvoiceLine[];
 }
@@ -96,13 +97,13 @@ export async function scanVendorInvoice(input: { dataUrl: string }): Promise<AiR
     const json = await generateJson({
       system: SYSTEM, files: [{ dataUrl: input.dataUrl }], maxTokens: 6000,
       prompt: `This is a medicine supplier's invoice (it may be a rotated photo with handwriting). Read it.
-Return {"vendorName":"","vendorGstin":"","vendorDrugLicences":"","invoiceNumber":"","invoiceDate":"yyyy-MM-dd","billType":"Cash|Credit","discountAmount":0,"totalAmount":0,
-"lines":[{"productName":"","hsnCode":"","pack":"","manufacturer":"","batchNo":"","expiry":"MM/YY as printed","quantity":0,"freeQuantity":0,"mrp":0,"purchaseRate":0,"discountPercent":0,"gstPercent":0}]}.
-Rules: one entry per printed product line, in order. purchaseRate is the per-unit rate (not the line amount). mrp is per unit. Use 0 for a missing number and "" for missing text; never guess a batch number, expiry or rate. discountAmount is the discount for the whole invoice in rupees (0 if none); discountPercent is a line's own discount. gstPercent is the line's total GST (CGST+SGST added together, or IGST). totalAmount is the net payable printed at the bottom. Ignore handwritten notes except to read an obvious date or "Paid".`,
+Return {"vendorName":"","vendorGstin":"","vendorDrugLicences":"","vendorAddress":"","vendorPhone":"","category":"Pharmacy|Material|Other","invoiceNumber":"","invoiceDate":"yyyy-MM-dd","billType":"Cash|Credit","discountAmount":0,"totalAmount":0,
+"lines":[{"productName":"","unit":"strip, bottle, box, each…","hsnCode":"","pack":"","manufacturer":"","batchNo":"","expiry":"MM/YY as printed","quantity":0,"freeQuantity":0,"mrp":0,"purchaseRate":0,"discountPercent":0,"gstPercent":0}]}.
+Rules: category is Pharmacy when the products are medicines, Material for hospital supplies and consumables (gloves, syringes, dressings…), Other for services or anything else. vendorAddress and vendorPhone are the seller's, as printed. unit is the pack unit the quantity counts (strip, bottle, box…), or "" if not printed. One entry per printed product line, in order. purchaseRate is the per-unit rate (not the line amount). mrp is per unit. Use 0 for a missing number and "" for missing text; never guess a batch number, expiry or rate. discountAmount is the discount for the whole invoice in rupees (0 if none); discountPercent is a line's own discount. gstPercent is the line's total GST (CGST+SGST added together, or IGST). totalAmount is the net payable printed at the bottom. Ignore handwritten notes except to read an obvious date or "Paid".`,
     });
     const rawLines = Array.isArray(json.lines) ? json.lines as Array<Record<string, unknown>> : [];
     const lines: ScannedInvoiceLine[] = rawLines.map(l => ({
-      productName: str(l.productName), hsnCode: str(l.hsnCode), pack: str(l.pack), manufacturer: str(l.manufacturer), batchNo: str(l.batchNo), expiry: str(l.expiry),
+      productName: str(l.productName), unit: str(l.unit), hsnCode: str(l.hsnCode), pack: str(l.pack), manufacturer: str(l.manufacturer), batchNo: str(l.batchNo), expiry: str(l.expiry),
       quantity: num(l.quantity) ?? 0, freeQuantity: num(l.freeQuantity) ?? 0, mrp: num(l.mrp) || null,
       purchaseRate: num(l.purchaseRate) ?? 0, discountPercent: num(l.discountPercent) ?? 0, gstPercent: num(l.gstPercent) ?? 0,
     })).filter(l => l.productName);
@@ -111,6 +112,8 @@ Rules: one entry per printed product line, in order. purchaseRate is the per-uni
     const billType = str(json.billType);
     return {
       vendorName: str(json.vendorName), vendorGstin: str(json.vendorGstin), vendorDrugLicences: str(json.vendorDrugLicences),
+      vendorAddress: str(json.vendorAddress), vendorPhone: str(json.vendorPhone),
+      category: ['Pharmacy', 'Material', 'Other'].includes(str(json.category)) ? str(json.category) as 'Pharmacy' | 'Material' | 'Other' : '',
       invoiceNumber: str(json.invoiceNumber), invoiceDate: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
       billType: billType === 'Cash' || billType === 'Credit' ? billType : '',
       discountAmount: num(json.discountAmount) ?? 0, totalAmount: num(json.totalAmount) ?? null, lines,

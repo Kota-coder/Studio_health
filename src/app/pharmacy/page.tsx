@@ -53,20 +53,21 @@ export default function PharmacyPage() {
   const importRows = async (rows: Record<string, string>[]) => {
     const valid: Omit<Medication, 'id'>[] = [];
     for (const r of rows) {
-      const listPrice = Number(r.listprice);
+      const mrpText = (r.mrp ?? r.listprice ?? '').trim();
+      const listPrice = mrpText === '' ? null : Number(mrpText);
       const quantity = r.quantityinpackage ? Number(r.quantityinpackage) : undefined;
       const costPrice = r.costprice ? Number(r.costprice) : null;
       const sellingPrice = r.sellingprice ? Number(r.sellingprice) : null;
       const schedule = (r.drugschedule ?? '').trim().toUpperCase().replace(/^SCHEDULE\s*/, '');
-      if (!r.name || !r.unitofmeasure || r.listprice === '' || !Number.isFinite(listPrice) || listPrice < 0) continue;
+      if (!r.name || !r.unitofmeasure || (listPrice !== null && !(Number.isFinite(listPrice) && listPrice >= 0))) continue;
       if (quantity !== undefined && !(Number.isInteger(quantity) && quantity > 0)) continue;
       if (costPrice !== null && !(Number.isFinite(costPrice) && costPrice >= 0)) continue;
-      if (sellingPrice !== null && !(Number.isFinite(sellingPrice) && sellingPrice >= 0 && sellingPrice <= listPrice)) continue;
+      if (sellingPrice !== null && !(Number.isFinite(sellingPrice) && sellingPrice >= 0 && (listPrice === null || sellingPrice <= listPrice))) continue;
       if (schedule && !isDrugSchedule(schedule)) continue;
       if (r.maxlevel && !(Number.isFinite(Number(r.maxlevel)) && Number(r.maxlevel) >= 0)) continue;
       valid.push({
         name: r.name,
-        treatment: r.treatment || 'N/A',
+        treatment: r.treatment ?? '',
         listPrice,
         costPrice,
         sellingPrice: sellingPrice !== null && sellingPrice !== listPrice ? sellingPrice : null,
@@ -98,10 +99,10 @@ export default function PharmacyPage() {
           <CsvImport what={t('pharmacy items')} templateFile="pharmacy-items-template.csv" importRows={importRows}
             columns={[
               { name: 'Name', required: true },
-              { name: 'Treatment', hint: 'treatment template name' },
+              { name: 'Treatment', hint: 'purpose (optional)' },
               { name: 'CostPrice', hint: 'what we pay the vendor, for the package, e.g. 105' },
-              { name: 'ListPrice', required: true, hint: 'what we quote, for the package, e.g. 150.75' },
-              { name: 'SellingPrice', hint: 'what we charge after the discount (not above ListPrice); empty = ListPrice' },
+              { name: 'MRP', hint: 'optional; leave blank if not known (vendor bills fill it in). ListPrice also works' },
+              { name: 'SellingPrice', hint: 'what we charge after the discount (not above the MRP); empty = the MRP' },
               { name: 'DrugSchedule', hint: 'OTC, H, H1, H2 or X; empty = not recorded' },
               { name: 'QuantityInPackage', hint: 'whole number, e.g. 10' },
               { name: 'UnitOfMeasure', required: true, hint: 'e.g. tablet, ml, bottle' },
@@ -110,7 +111,7 @@ export default function PharmacyPage() {
               { name: 'MaxLevel', hint: 'the most to keep in stock, in the unit above' },
               { name: 'AdditionalNotes' },
             ]}
-            example={'Name,Treatment,CostPrice,ListPrice,SellingPrice,DrugSchedule,QuantityInPackage,UnitOfMeasure,Manufacturer,HSNCode,MaxLevel,AdditionalNotes\nAmoxicillin 500mg,Antibiotic,105,150.75,140,H,20,tablet,Cipla Ltd,30042039,400,Take with food\nParacetamol 650mg,Fever,18,30,30,OTC,15,tablet,Micro Labs,30049099,600,'} />
+            example={'Name,Treatment,CostPrice,MRP,SellingPrice,DrugSchedule,QuantityInPackage,UnitOfMeasure,Manufacturer,HSNCode,MaxLevel,AdditionalNotes\nAmoxicillin 500mg,Antibiotic,105,150.75,140,H,20,tablet,Cipla Ltd,30042039,400,Take with food\nParacetamol 650mg,Fever,18,30,30,OTC,15,tablet,Micro Labs,30049099,600,'} />
           <Button asChild><Link href="/pharmacy/form"><PlusCircle className="mr-2 h-4 w-4" /> {t('Add Pharmacy Item')}</Link></Button>
         </>} />
 
@@ -125,7 +126,7 @@ export default function PharmacyPage() {
                   <TableHead>Name</TableHead>
                   <TableHead className="hidden sm:table-cell">{t('Purpose')}</TableHead>
                   <TableHead className="hidden text-right lg:table-cell">Cost</TableHead>
-                  <TableHead className="text-right">List price</TableHead>
+                  <TableHead className="text-right">MRP</TableHead>
                   <TableHead className="text-right">Selling price</TableHead>
                   <TableHead className="hidden md:table-cell">Package</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">{t('In stock')}</TableHead>
@@ -142,9 +143,9 @@ export default function PharmacyPage() {
                     </TableCell>
                     <TableCell className="hidden max-w-xs sm:table-cell"><span className="block truncate">{med.treatment}</span>{(med.treatmentTemplateIds ?? []).length > 0 && <span className="block text-xs text-muted-foreground">{t('{n} care templates', { n: (med.treatmentTemplateIds ?? []).length })}</span>}</TableCell>
                     <TableCell className="hidden text-right tabular-nums lg:table-cell">{med.costPrice != null ? formatINR(med.costPrice) : '—'}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatINR(med.listPrice)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{med.listPrice != null ? formatINR(med.listPrice) : '—'}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatINR(sellingPriceOf(med))}
+                      {med.sellingPrice == null && med.listPrice == null ? '—' : formatINR(sellingPriceOf(med))}
                       {discountPercent(med.listPrice, med.sellingPrice) > 0 && <span className="block text-xs text-muted-foreground">{t('{n}% off', { n: discountPercent(med.listPrice, med.sellingPrice) })}</span>}
                     </TableCell>
                     <TableCell className="hidden md:table-cell">{packageDetails(med)}</TableCell>

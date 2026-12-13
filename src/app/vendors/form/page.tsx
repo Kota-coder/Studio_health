@@ -13,7 +13,7 @@ import { PageBody, PageHeader, PageLoading } from '@/components/page';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { vendors as vendorsRepo } from '@/lib/data';
-import type { Vendor, VendorContact } from '@/types/vendor';
+import { VENDOR_CATEGORIES, type Vendor, type VendorCategory, type VendorContact } from '@/types/vendor';
 
 // Both optional: empty is fine.
 const validEmail = (email: string) => !email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
@@ -28,6 +28,7 @@ export default function VendorFormPage() {
   const editId = searchParams.get('id');
 
   const [name, setName] = useState('');
+  const [categories, setCategories] = useState<VendorCategory[]>(['Pharmacy']);
   const [contacts, setContacts] = useState<VendorContact[]>([{ name: '' }]);
   const [address, setAddress] = useState('');
   const [gstin, setGstin] = useState('');
@@ -50,6 +51,7 @@ export default function VendorFormPage() {
       setContacts(saved);
       setAddress(vendor.address || '');
       setGstin(vendor.gstin || '');
+      setCategories(vendor.categories?.length ? vendor.categories : ['Pharmacy']);
       setLicences(vendor.drugLicenceNumbers || '');
       setNotes(vendor.notes || '');
     }).catch(() => toast({ title: 'Could not load the vendor', variant: 'destructive' }))
@@ -61,7 +63,7 @@ export default function VendorFormPage() {
   const emailError = contacts.every(c => validEmail(c.email ?? '')) ? null : 'Please enter a valid email address.';
 
   const handleSubmit = async () => {
-    const problems = [!name.trim() && 'Vendor name is required.', phoneError, emailError].filter(Boolean);
+    const problems = [!name.trim() && 'Vendor name is required.', categories.length === 0 && 'Choose what this vendor supplies.', phoneError, emailError].filter(Boolean);
     if (problems.length) {
       toast({ title: 'Check the form', description: problems.join(' '), variant: 'destructive' });
       return;
@@ -70,6 +72,7 @@ export default function VendorFormPage() {
       .filter(c => c.name || c.phone || c.email);
     const data: Omit<Vendor, 'id'> = {
       name: name.trim(),
+      categories,
       contacts: kept,
       contactPerson: kept[0]?.name || undefined,
       phoneNumber: kept[0]?.phone,
@@ -85,8 +88,8 @@ export default function VendorFormPage() {
       else await vendorsRepo.create(data);
       toast({ title: 'Saved', description: editId ? 'Vendor details updated.' : 'Vendor added.' });
       router.push('/vendors');
-    } catch {
-      toast({ title: 'Could not save the vendor', description: 'Please check your connection and try again.', variant: 'destructive' });
+    } catch (e) {
+      toast({ title: 'Could not save the vendor', description: e instanceof Error && e.message ? e.message : 'Please check your connection and try again.', variant: 'destructive' });
       setIsSaving(false);
     }
   };
@@ -103,6 +106,17 @@ export default function VendorFormPage() {
           <div>
             <Label htmlFor="name">Vendor name *</Label>
             <Input id="name" value={name} onChange={e => setName(e.target.value)} placeholder="e.g., ABC Medical Supplies" />
+          </div>
+          <div>
+            <Label>{t('Supplies')} *</Label>
+            <div className="mt-1 flex flex-wrap gap-4" role="group" aria-label={t('Supplies')}>
+              {VENDOR_CATEGORIES.map(c => (
+                <label key={c} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" className="h-4 w-4" checked={categories.includes(c)}
+                    onChange={e => setCategories(cs => e.target.checked ? [...cs, c] : cs.filter(x => x !== c))} />{t(c)}
+                </label>))}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">{t('Pharmacy: medicines. Material: hospital supplies. Other: services and anything else. A vendor can be in more than one.')}</p>
           </div>
           <div className="space-y-3">
             <Label>Contact people</Label>

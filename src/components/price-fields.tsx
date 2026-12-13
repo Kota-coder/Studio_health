@@ -19,19 +19,20 @@ export function pricesFrom(values: { cost?: number | null; list?: number | null;
 }
 
 // The prices to save, or an error message. The selling price may not be above the list price.
-export function readPrices(state: PriceState, opts: { listRequired: boolean }):
+export function readPrices(state: PriceState, opts: { listRequired: boolean; listName?: string }):
   { cost: number | null; list: number | null; selling: number | null } | string {
   const cost = priceOrNull(state.cost), list = priceOrNull(state.list), selling = priceOrNull(state.selling);
-  if (opts.listRequired && list == null) return 'Enter the list price.';
+  const L = opts.listName ?? 'list price';
+  if (opts.listRequired && list == null) return `Enter the ${L}.`;
   if ([cost, list, selling].some(n => n != null && (!Number.isFinite(n) || n < 0))) return 'Prices must be 0 or more.';
-  if (list != null && selling != null && selling > list) return 'The selling price cannot be above the list price.';
-  if (list == null && selling != null) return 'Enter the list price too, or clear the selling price.';
+  if (list != null && selling != null && selling > list) return `The selling price cannot be above the ${L}.`;
+  if (list == null && selling != null) return `Enter the ${L} too, or clear the selling price.`;
   return { cost, list, selling: selling != null && selling !== list ? selling : null };
 }
 
 // Cost (what we pay the vendor), list price (what we quote), discount and selling price (what
 // we charge). costLabel/costHelp say whether a cost applies; `unit` names what the prices are for.
-export function PriceFields({ value, onChange, idPrefix, costLabel, costHelp, showCost = true, listRequired = true, unit }: {
+export function PriceFields({ value, onChange, idPrefix, costLabel, costHelp, showCost = true, listRequired = true, unit, listLabel, listHelp }: {
   value: PriceState;
   onChange: (value: PriceState) => void;
   idPrefix: string;
@@ -40,6 +41,8 @@ export function PriceFields({ value, onChange, idPrefix, costLabel, costHelp, sh
   showCost?: boolean;
   listRequired?: boolean;
   unit?: string; // e.g. "the package"
+  listLabel?: string; // e.g. "MRP (₹)" for medicines; default "List price (₹)"
+  listHelp?: string;
 }) {
   const t = useT();
   const set = (patch: Partial<PriceState>) => onChange({ ...value, ...patch });
@@ -60,13 +63,13 @@ export function PriceFields({ value, onChange, idPrefix, costLabel, costHelp, sh
           </div>
         )}
         <div>
-          <Label htmlFor={`${idPrefix}-list`}>{t('List price (₹)')}{suffix}{listRequired ? ' *' : ''}</Label>
+          <Label htmlFor={`${idPrefix}-list`}>{t(listLabel ?? 'List price (₹)')}{suffix}{listRequired ? ' *' : ''}</Label>
           <Input id={`${idPrefix}-list`} type="number" inputMode="decimal" min="0" step="0.01" value={value.list}
             onChange={e => {
               const list = e.target.value;
               onChange({ ...value, list, selling: value.discount ? sellingFrom(list, value.discount) : value.selling, discount: value.discount });
             }} placeholder="e.g., 150.00" />
-          <p className="mt-1 text-xs text-muted-foreground">{t('What we quote the customer.')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t(listHelp ?? 'What we quote the customer.')}</p>
         </div>
         <div>
           <Label htmlFor={`${idPrefix}-discount`}>{t('Discount (%)')}</Label>
@@ -77,7 +80,7 @@ export function PriceFields({ value, onChange, idPrefix, costLabel, costHelp, sh
           <Label htmlFor={`${idPrefix}-selling`}>{t('Selling price (₹)')}{suffix}</Label>
           <Input id={`${idPrefix}-selling`} type="number" inputMode="decimal" min="0" step="0.01" value={value.selling}
             onChange={e => { const selling = e.target.value; onChange({ ...value, selling, discount: discountFrom(value.list, selling) }); }} placeholder={value.list || 'e.g., 135.00'} />
-          <p className="mt-1 text-xs text-muted-foreground">{t('What we charge after the discount. Empty: the list price.')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t(listLabel?.startsWith('MRP') ? 'What we charge after the discount. Empty: the MRP.' : 'What we charge after the discount. Empty: the list price.')}</p>
         </div>
       </div>
       {effective != null && (

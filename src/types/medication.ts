@@ -7,7 +7,7 @@ export interface Medication {
   name: string;
   treatment: string; // The purpose shown in lists: typed text, or the names of the linked care templates when none was typed
   treatmentTemplateIds?: string[]; // Care note templates this medicine is linked to (any number)
-  listPrice: number; // Price for the 'quantityInPackage' of 'unitOfMeasure'
+  listPrice?: number | null; // Price for the 'quantityInPackage' of 'unitOfMeasure', typed by hand; blank until set (the price is then typed at billing)
   // The three prices (same package as listPrice): what the vendor charges us, what we quote
   // the customer (listPrice) and what we charge after the discount (empty: the list price).
   costPrice?: number | null;

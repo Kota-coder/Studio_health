@@ -86,8 +86,7 @@ export default function PharmacyItemFormPage() {
 
   const handleSubmit = async () => {
     if (!name.trim()) return invalid('Enter the name', 'Name is required.');
-    if (!treatment.trim() && linkedIds.length === 0) return invalid('Enter the purpose', 'Type the purpose, or link one or more care templates.');
-    const read = readPrices(prices, { listRequired: true });
+    const read = readPrices(prices, { listRequired: false, listName: 'MRP' });
     if (typeof read === 'string') return invalid('Check the prices', read);
     let quantity: number | undefined;
     if (quantityInPackage.trim() !== '') {
@@ -107,7 +106,7 @@ export default function PharmacyItemFormPage() {
       // What the lists show: the typed purpose, else the names of the linked templates.
       treatment: treatment.trim() || linkedIds.map(id => templates.find(tpl => tpl.id === id)?.name).filter(Boolean).join(', '),
       treatmentTemplateIds: linkedIds,
-      listPrice: read.list ?? 0,
+      listPrice: read.list,
       costPrice: read.cost,
       sellingPrice: read.selling,
       drugSchedule: drugSchedule || null,
@@ -125,8 +124,8 @@ export default function PharmacyItemFormPage() {
       else await medicationsRepo.create(data);
       toast({ title: 'Saved', description: editId ? 'Pharmacy item updated.' : 'Pharmacy item added.' });
       router.push('/pharmacy');
-    } catch {
-      toast({ title: 'Could not save the pharmacy item', description: 'Please check your connection and try again.', variant: 'destructive' });
+    } catch (e) {
+      toast({ title: 'Could not save the pharmacy item', description: e instanceof Error && e.message ? e.message : 'Please check your connection and try again.', variant: 'destructive' });
       setIsSaving(false);
     }
   };
@@ -147,7 +146,7 @@ export default function PharmacyItemFormPage() {
           <div>
             <Label htmlFor="treatment">{t('Purpose')}</Label>
             <Input id="treatment" value={treatment} onChange={e => setTreatment(e.target.value)} placeholder={t('e.g., Fever, blood pressure, infection')} />
-            <p className="mt-1 text-xs text-muted-foreground">{t('Type the purpose, or link care templates below, or both. Linking needs no typing.')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('Optional. Type the purpose, or link care templates below, or both. Linking needs no typing.')}</p>
           </div>
           {templates.length > 0 && (
             <fieldset>
@@ -188,8 +187,9 @@ export default function PharmacyItemFormPage() {
             </Select>
             <p className="mt-1 text-xs text-muted-foreground">{t('Shown to the pharmacist when dispensing and on the patient\'s receipt.')}</p>
           </div>
-          <PriceFields idPrefix="med" value={prices} onChange={setPrices} unit={t('for the package')}
-            costLabel={t('Cost price (₹)')} costHelp={t('What we pay the vendor. Used to value stock until a purchase is recorded.')} />
+          <PriceFields idPrefix="med" value={prices} onChange={setPrices} unit={t('for the package')} listRequired={false}
+            listLabel="MRP (₹)" listHelp="From the latest vendor bill that prints one; you can also type it. Leave blank if there is none: the price is then typed at billing."
+            costLabel={t('Cost price (₹)')} costHelp={t('What we pay the vendor. Filled from the latest vendor bill.')} />
           <div>
             <Label htmlFor="quantityInPackage">Quantity in package (optional, whole number)</Label>
             <Input id="quantityInPackage" type="number" inputMode="numeric" value={quantityInPackage} onChange={e => setQuantityInPackage(e.target.value)} placeholder="e.g., 10, 100" min="0" step="1" />

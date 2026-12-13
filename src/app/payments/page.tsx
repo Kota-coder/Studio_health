@@ -37,7 +37,7 @@ function PurchaseTable({ title, items }: { title: string; items: Array<Purchased
             <TableHead>Item</TableHead>
             <TableHead className="text-right">Qty</TableHead>
             <TableHead className="text-right">Unit price paid</TableHead>
-            <TableHead className="text-right">List price</TableHead>
+            <TableHead className="text-right">MRP</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
