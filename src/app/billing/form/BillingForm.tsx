@@ -232,7 +232,7 @@ export default function BillingForm() {
         if (match && item.priceFor !== match.id) {
           item.priceFor = match.id;
           item.unitPrice = sellingPriceOf(match);
-          item.originalUnitPrice = match.listPrice;
+          item.originalUnitPrice = match.listPrice ?? undefined;
         }
       } else {
         // Picking a test or procedure from the price list fills in its prices and, for lab and

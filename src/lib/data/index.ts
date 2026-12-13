@@ -28,7 +28,7 @@ import type { InsuranceClaim, InsuranceScheme } from '@/types/insurance';
 // A patient who may be the person on a quick visit, and why (same mobile number or same name).
 export type PatientMatch = Pick<Patient, 'id' | 'firstName' | 'lastName' | 'dateOfBirth' | 'mobileNumber' | 'gender'> & { reason: 'mobile' | 'name' };
 import type { BillItem, BillItemBatch } from '@/types/billing';
-import type { BatchStock, DispensedRow, PurchaseInvoice, StockBatch } from '@/types/vendorBill';
+import type { BatchStock, DispensedRow, PurchaseInvoice, PurchaseInvoiceItem, StockBatch } from '@/types/vendorBill';
 import type { NewPharmacyReturn, PharmacyReturn, PharmacyReturnLine, ReturnKind } from '@/types/pharmacyReturn';
 import { DEFAULT_DISCOUNT_LIMITS, DEFAULT_PROFILE, type HospitalProfile } from '@/lib/branding';
 import { toDMY } from '@/lib/format';
@@ -78,6 +78,7 @@ const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
   [/medical_test_catalog_name_idx/, 'A test with this name and category already exists.'],
   [/referring_doctors_name_idx/, 'A referring doctor with this name and phone number already exists.'],
   [/purchase_invoices_number_idx/, 'This invoice number is already recorded for this vendor.'],
+  [/purchase_invoice_items_material_idx/, 'The same material appears twice on this bill. Combine those lines.'],
   [/stock_batches_batch_idx/, 'The same batch number appears twice for one medicine on this invoice.'],
   [/camps_name_idx/, 'A camp with this name and date already exists.'],
   [/quick_visits_person_idx/, 'This person is already recorded for this day (same name and mobile number).'],
@@ -247,7 +248,7 @@ const quickVisitFromRow = (v: QuickVisit): QuickVisit => ({
   ...v,
   age: numberOrNull(v.age), bpSystolic: numberOrNull(v.bpSystolic), bpDiastolic: numberOrNull(v.bpDiastolic), pulse: numberOrNull(v.pulse),
   temperatureF: numberOrNull(v.temperatureF), spo2: numberOrNull(v.spo2), weightKg: numberOrNull(v.weightKg), heightCm: numberOrNull(v.heightCm),
-  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
+  bloodSugar: numberOrNull(v.bloodSugar), fee: Number(v.fee ?? 0), tests: v.tests ?? [], medicines: v.medicines ?? [], attachments: v.attachments ?? [], customVitals: v.customVitals ?? [],
 });
 export const quickVisits = {
   ...quickVisitTable,
@@ -584,42 +585,49 @@ export const inventory = {
 // Vendor bills (supplier invoices) and the batches they bring in
 // ---------------------------------------------------------------------------
 
-export type NewInvoiceLine = Omit<StockBatch, 'id' | 'invoiceId' | 'lineAmount' | 'unitCost'>;
-export type NewPurchaseInvoice = Omit<PurchaseInvoice, 'id' | 'createdAt' | 'batchCount' | 'batches' | 'recordedByStaffName'>;
+// One line of a vendor bill as sent to record_vendor_bill. An empty item id means a new item,
+// found by name (and unit) or created from the bill.
+export interface NewBillLine {
+  medicationId?: string; materialId?: string;
+  productName: string; unit?: string; hsnCode?: string; manufacturer?: string; pack?: string;
+  batchNo?: string; expiryDate?: string; mrp?: number | null;
+  quantity: number; freeQuantity?: number; purchaseRate: number; discountPercent?: number; gstPercent?: number;
+}
+export interface BillVendor { id?: string; name: string; gstin?: string; drugLicences?: string; address?: string; phone?: string }
+export type NewBillInvoice = Pick<PurchaseInvoice, 'category' | 'attachments' | 'invoiceNumber' | 'invoiceDate' | 'subTotal' | 'discountAmount' | 'taxableAmount' | 'gstAmount' | 'rounding' | 'totalAmount' | 'notes'>;
 
 export const vendorBills = {
   async list(range: DateRange = {}): Promise<PurchaseInvoice[]> {
-    let query = db().from('purchase_invoices').select('*, stock_batches(count)').order('invoice_date', { ascending: false }).order('created_at', { ascending: false });
+    let query = db().from('purchase_invoices').select('*, stock_batches(count), purchase_invoice_items(count)').order('invoice_date', { ascending: false }).order('created_at', { ascending: false });
     if (range.from) query = query.gte('invoice_date', range.from);
     if (range.to) query = query.lte('invoice_date', range.to);
     return (check(await query) as Row[]).map(row => {
-      const { stockBatches, ...rest } = fromRow<Row & { stockBatches?: Array<{ count: number }> }>(row);
-      return { ...(rest as unknown as PurchaseInvoice), attachments: (rest.attachments as string[]) ?? [], batchCount: stockBatches?.[0]?.count ?? 0 };
+      const { stockBatches, purchaseInvoiceItems, ...rest } = fromRow<Row & { stockBatches?: Array<{ count: number }>; purchaseInvoiceItems?: Array<{ count: number }> }>(row);
+      return { ...(rest as unknown as PurchaseInvoice), attachments: (rest.attachments as string[]) ?? [], batchCount: (stockBatches?.[0]?.count ?? 0) + (purchaseInvoiceItems?.[0]?.count ?? 0) };
     });
   },
   async get(id: string): Promise<PurchaseInvoice | null> {
-    const row = check(await db().from('purchase_invoices').select('*, stock_batches(*)').eq('id', id).maybeSingle());
+    const row = check(await db().from('purchase_invoices').select('*, stock_batches(*), purchase_invoice_items(*)').eq('id', id).maybeSingle());
     if (!row) return null;
-    const { stockBatches, ...rest } = fromRow<Row & { stockBatches?: Row[] }>(row as Row);
+    const { stockBatches, purchaseInvoiceItems, ...rest } = fromRow<Row & { stockBatches?: Row[]; purchaseInvoiceItems?: Row[] }>(row as Row);
     return { ...(rest as unknown as PurchaseInvoice), attachments: (rest.attachments as string[]) ?? [],
-      batches: (stockBatches ?? []).map(b => fromRow<StockBatch>(b)).sort((a, b) => a.id - b.id) };
+      batches: (stockBatches ?? []).map(b => fromRow<StockBatch>(b)).sort((a, b) => a.id - b.id),
+      items: (purchaseInvoiceItems ?? []).map(b => fromRow<PurchaseInvoiceItem>(b)).sort((a, b) => a.id - b.id) };
   },
-  // Records the invoice and its lines; each line becomes a batch and adds to stock.
-  async create(invoice: NewPurchaseInvoice, lines: NewInvoiceLine[]): Promise<PurchaseInvoice> {
-    if (lines.length === 0) throw new Error('Add at least one medicine line.');
+  // Records the whole bill in one step: the vendor (made from the bill when new), the invoice and
+  // its lines. A medicine line adds a batch to stock (and the medicine, if new); a material line
+  // adds stock to the material (made if new); an Other line is only recorded. All or nothing.
+  async record(vendor: BillVendor, invoice: NewBillInvoice, lines: NewBillLine[]): Promise<string> {
+    if (lines.length === 0) throw new Error('Add at least one line.');
     try {
-      const header = fromRow<PurchaseInvoice>(check(await db().from('purchase_invoices').insert(toRow(invoice)).select().single()) as Row);
-      const { error } = await db().from('stock_batches').insert(lines.map(l => ({ ...toRow(l), invoice_id: header.id })));
-      if (error) {
-        // Take the empty header back out; if that is refused, say so (it would block the invoice number).
-        const undone = await db().from('purchase_invoices').delete().eq('id', header.id).select('id');
-        if (undone.error || !undone.data?.length) throw new Error(`${friendlyError(error.message)} (Invoice ${header.id} was left without lines; an administrator can delete it.)`);
-        throw new Error(friendlyError(error.message));
-      }
-      return header;
-    } catch (e) {
-      throw e;
+      return check(await db().rpc('record_vendor_bill', { vendor, invoice, lines })) as string;
     } finally { invalidate('summary:'); }
+  },
+  // Keeps more photos of the bill with the invoice (storage paths, already uploaded).
+  async addPhotos(id: string, paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    const row = check(await db().from('purchase_invoices').select('attachments').eq('id', id).maybeSingle()) as { attachments?: string[] } | null;
+    checkDeleted(await db().from('purchase_invoices').update({ attachments: [...(row?.attachments ?? []), ...paths] }).eq('id', id).select('id'));
   },
   // A vendor's invoices still to be paid (paid ones are settled from Payments, which marks them).
   async unpaidFor(vendorId: string, alsoIds: string[] = []): Promise<PurchaseInvoice[]> {
@@ -1133,7 +1141,20 @@ export const pharmacyOrders = invalidatesOnWrite({
 
   async create(order: { patientId: number; careNoteId?: string; items: PharmacyOrderItem[]; notes?: string }): Promise<PharmacyOrder> {
     const row = check(await db().from('pharmacy_orders').insert(toRow(order)).select().single());
-    await addAuditEntry('patient', order.patientId, 'Sent to Pharmacy', `Medicines sent to the pharmacy: ${order.items.map(i => i.medicationName).join(', ')}.`);
+    if (order.patientId != null) await addAuditEntry('patient', order.patientId, 'Sent to Pharmacy', `Medicines sent to the pharmacy: ${order.items.map(i => i.medicationName).join(', ')}.`);
+    return pharmacyOrderFromRow(row as Row);
+  },
+
+  // A counter sale to someone who is not a patient of the hospital, often on a prescription from
+  // elsewhere. It is an ordinary pharmacy order (made by the pharmacy), dispensed the usual way.
+  async createWalkIn(sale: { customerName: string; mobile?: string; prescriber?: string; items: PharmacyOrderItem[] }): Promise<PharmacyOrder> {
+    const customerName = sale.customerName.trim();
+    if (!customerName) throw new Error("Enter the customer's name.");
+    if (sale.items.length === 0) throw new Error('Add at least one medicine.');
+    const row = check(await db().from('pharmacy_orders').insert(toRow({
+      walkIn: true, patientName: customerName, customerMobile: sale.mobile?.trim() || undefined,
+      prescriber: sale.prescriber?.trim() || undefined, items: sale.items,
+    })).select().single());
     return pharmacyOrderFromRow(row as Row);
   },
 
@@ -1152,9 +1173,11 @@ export const pharmacyOrders = invalidatesOnWrite({
     if (items.length === 0) throw new Error('Enter a quantity for at least one medicine.');
     const dosages = lines.filter(l => l.dosage).map(l => `${l.medicationName} - ${l.dosage}`).join('; ');
     const fields: Omit<Bill, 'id' | 'createdAt' | 'auditLog'> = {
-      patientId: order.patientId, patientName, billDate: toDMY(new Date()), billType: 'Pharmacy', items,
+      patientId: order.patientId ?? null, patientName, billDate: toDMY(new Date()), billType: 'Pharmacy', items,
       totalAmount: items.reduce((sum, item) => sum + item.total, 0), paymentMethod: '', paymentStatus: 'Unpaid',
-      notes: `Dispensed for pharmacy order${order.requestedByStaffName ? ` from ${order.requestedByStaffName}` : ''}.${dosages ? ` Dosages: ${dosages}` : ''}`,
+      notes: order.walkIn
+        ? `Walk-in sale.${order.prescriber ? ` Prescribed by ${order.prescriber}.` : ''}${order.customerMobile ? ` Mobile ${order.customerMobile}.` : ''}${dosages ? ` Dosages: ${dosages}` : ''}`
+        : `Dispensed for pharmacy order${order.requestedByStaffName ? ` from ${order.requestedByStaffName}` : ''}.${dosages ? ` Dosages: ${dosages}` : ''}`,
     };
     const bill = billFromRow(check(await db().from('bills').insert(toRow(fields)).select().single()) as Row);
     const updated = check(await db().from('pharmacy_orders')
@@ -1172,9 +1195,9 @@ export const pharmacyOrders = invalidatesOnWrite({
   async cancel(order: PharmacyOrder): Promise<void> {
     const rows = check(await db().from('pharmacy_orders').update({ status: 'Cancelled' }).eq('id', order.id).eq('status', 'Requested').select('id')) as Row[];
     if (rows.length === 0) throw new Error('This order is no longer waiting.');
-    await addAuditEntry('patient', order.patientId, 'Pharmacy Order Cancelled', `Pharmacy order cancelled: ${order.items.map(i => i.medicationName).join(', ')}.`);
+    if (order.patientId != null) await addAuditEntry('patient', order.patientId, 'Pharmacy Order Cancelled', `Pharmacy order cancelled: ${order.items.map(i => i.medicationName).join(', ')}.`);
   },
-}, ['create', 'dispense', 'cancel'], ['pharmacy:', 'summary:', 'dashboard:']);
+}, ['create', 'createWalkIn', 'dispense', 'cancel'], ['pharmacy:', 'summary:', 'dashboard:']);
 
 // ---------------------------------------------------------------------------
 // Bills

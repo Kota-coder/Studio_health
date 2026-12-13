@@ -33,7 +33,7 @@ export default function MaterialsPage() {
   const importRows = async (rows: Record<string, string>[]) => {
     const valid: Omit<Material, 'id'>[] = [];
     for (const r of rows) {
-      const listPrice = r.listprice ? Number(r.listprice) : undefined;
+      const listPrice = (r.mrp || r.listprice) ? Number(r.mrp || r.listprice) : undefined;
       if (!r.name || !r.unitofmeasure) continue;
       if (listPrice !== undefined && !(Number.isFinite(listPrice) && listPrice >= 0)) continue;
       valid.push({
@@ -63,11 +63,11 @@ export default function MaterialsPage() {
               { name: 'Name', required: true },
               { name: 'UnitOfMeasure', required: true, hint: 'e.g. pack, box, each' },
               { name: 'Category' },
-              { name: 'ListPrice', hint: 'price per unit, e.g. 250' },
+              { name: 'MRP', hint: 'price per unit, e.g. 250 (optional; ListPrice also works)' },
               { name: 'AssociatedTreatmentTemplateName', hint: 'exact name of a treatment template' },
               { name: 'Notes' },
             ]}
-            example={'Name,Category,UnitOfMeasure,ListPrice,AssociatedTreatmentTemplateName,Notes\nSutures 3-0 Silk,Surgical Supplies,pack,250.00,Post-Op Knee Checkup,Pack of 12'} />
+            example={'Name,Category,UnitOfMeasure,MRP,AssociatedTreatmentTemplateName,Notes\nSutures 3-0 Silk,Surgical Supplies,pack,250.00,Post-Op Knee Checkup,Pack of 12'} />
           <Button asChild><Link href="/materials/form"><PlusCircle className="mr-2 h-4 w-4" /> {t('Add Material')}</Link></Button>
         </>} />
 
@@ -82,7 +82,8 @@ export default function MaterialsPage() {
                   <TableHead>Name</TableHead>
                   <TableHead className="hidden sm:table-cell">Category</TableHead>
                   <TableHead>Unit</TableHead>
-                  <TableHead className="hidden text-right md:table-cell">List price</TableHead>
+                  <TableHead className="hidden text-right lg:table-cell">Cost</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">MRP</TableHead>
                   <TableHead className="hidden lg:table-cell">Treatment template</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
@@ -93,6 +94,7 @@ export default function MaterialsPage() {
                     <TableCell className="font-medium">{mat.name}</TableCell>
                     <TableCell className="hidden sm:table-cell">{mat.category || '—'}</TableCell>
                     <TableCell>{mat.unitOfMeasure}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums lg:table-cell">{mat.costPrice != null ? formatINR(mat.costPrice) : '—'}</TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">{mat.listPrice != null ? formatINR(mat.listPrice) : '—'}</TableCell>
                     <TableCell className="hidden max-w-xs truncate lg:table-cell">{mat.associatedTreatmentTemplateName || '—'}</TableCell>
                     <TableCell className="text-right">

@@ -31,6 +31,10 @@ export interface QuickVisitTest {
 }
 
 // One person seen for a quick check, in the hospital (Outpatient) or at a camp (Camp).
+// A medicine prescribed on a visit. Saving the visit sends these to the pharmacy as an order, which
+// the pharmacy dispenses from stock and bills separately.
+export interface QuickVisitMedicine { medicationId: string; medicationName: string; dosage: string }
+
 export interface QuickVisit {
   id: string;
   campId?: string | null;
@@ -53,6 +57,7 @@ export interface QuickVisit {
   ecgResult: EcgResult;
   ecgNotes?: string;
   tests: QuickVisitTest[];
+  medicines?: QuickVisitMedicine[];
   notes?: string;
   advice?: string;
   followUp: boolean;

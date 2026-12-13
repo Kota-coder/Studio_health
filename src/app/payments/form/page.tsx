@@ -542,7 +542,7 @@ export default function PaymentFormPage() {
                 <Select onValueChange={value => { setVendorId(value); setInvoiceIds([]); setCreditIds([]); }} value={vendorId} disabled={isEditMode && isVendorBills}>
                   <SelectTrigger id="vendorPayee" className="min-w-0 flex-grow"><SelectValue placeholder={lists.vendors ? 'Select vendor' : t('Loading...')} /></SelectTrigger>
                   <SelectContent>
-                    {lists.vendors?.length ? lists.vendors.map(vendor => <SelectItem key={vendor.id} value={vendor.id}>{vendor.name}</SelectItem>)
+                    {lists.vendors?.length ? lists.vendors.filter(v => v.id === vendorId || (paymentType !== 'Pharmacy' && paymentType !== 'Material') || (v.categories ?? ['Pharmacy']).includes(paymentType)).map(vendor => <SelectItem key={vendor.id} value={vendor.id}>{vendor.name}</SelectItem>)
                       : <div className="p-2 text-center text-sm text-muted-foreground">No vendors found. <Link href="/vendors/form" className="text-primary underline">Add one?</Link></div>}
                   </SelectContent>
                 </Select>

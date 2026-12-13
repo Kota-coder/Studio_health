@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { differenceInMonths, differenceInYears, format, isValid, parseISO } from 'date-fns';
-import { ChevronDown, ClipboardList, HeartPulse, Printer, Save, SkipForward, Users } from 'lucide-react';
+import { ChevronDown, ClipboardList, HeartPulse, Pill, Printer, Save, SkipForward, Trash2, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,19 +20,20 @@ import { PatientMatchList } from '@/components/quick-visit-link';
 import { TemplateFields, templateFindings, type TemplateValue } from '@/components/template-fields';
 import { loadTreatmentTemplates } from '@/components/patient/use-load-once';
 import { useStaff } from '@/context/AuthContext';
+import { useFeatures } from '@/hooks/use-features';
 import type { TreatmentTemplate } from '@/config/treatmentTemplates';
 import { methodChoices } from '@/types/paymentMethod';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { camps as campsRepo, patients as patientsRepo, paymentMethods as paymentMethodsRepo, quickVisits as visitsRepo, staff as staffRepo, testCatalog, vitalTemplates as templatesRepo, vitalTypes as vitalsRepo, type PatientMatch } from '@/lib/data';
+import { camps as campsRepo, medications as medicationsRepo, patients as patientsRepo, paymentMethods as paymentMethodsRepo, quickVisits as visitsRepo, staff as staffRepo, testCatalog, vitalTemplates as templatesRepo, vitalTypes as vitalsRepo, type PatientMatch } from '@/lib/data';
 import { formatINR, patientDisplayId } from '@/lib/format';
 import { enqueue, offlineSupported } from '@/lib/offline/queue';
-import { isNetworkError, loadRefData, saveRefData, type RefData, type TeamMember } from '@/lib/offline/refdata';
+import { isNetworkError, loadRefData, saveRefData, type PickMedicine, type RefData, type TeamMember } from '@/lib/offline/refdata';
 import { sellingPriceOf } from '@/lib/pricing';
 import { uploadNewImages } from '@/lib/storage';
 import { bmi, isCardiacTest, vitalFlags } from '@/lib/vitals';
 import { cn } from '@/lib/utils';
-import { LEAD_STATUSES, type CustomVital, type VitalTemplate, type VitalType, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
+import { LEAD_STATUSES, type CustomVital, type VitalTemplate, type VitalType, type Camp, type EcgResult, type LeadStatus, type QuickVisit, type QuickVisitMedicine, type QuickVisitTest, type VisitType } from '@/types/quickVisit';
 import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
@@ -90,6 +91,11 @@ export default function QuickVisitFormPage() {
   const [ecgImages, setEcgImages] = useState<string[]>([]);
   const [chosen, setChosen] = useState<QuickVisitTest[]>([]);
   const [testSearch, setTestSearch] = useState('');
+  const [medList, setMedList] = useState<PickMedicine[]>([]); // the pharmacy list, to pick from
+  const [rx, setRx] = useState<QuickVisitMedicine[]>([]); // medicines prescribed on this visit
+  const [medSearch, setMedSearch] = useState('');
+  const { isOn } = useFeatures();
+  const prescribing = isOn('pharmacyOrders') && isOn('medications');
   const [fee, setFee] = useState('');
   const [feeTouched, setFeeTouched] = useState(false);
   const [feePaid, setFeePaid] = useState(false);
@@ -129,18 +135,19 @@ export default function QuickVisitFormPage() {
     const load = async () => {
       // No connection: don't wait for the database client to give up, use what was saved.
       const offlineData = !editId && !navigator.onLine ? loadRefData() : null;
-      const fromDevice = (d: RefData) => ({ c: d.camps, tests: d.tests, visit: null as QuickVisit | null, vitals: d.vitals ?? [], tpls: d.templates ?? [], care: d.careTemplates ?? [], team: d.team ?? [], methods: d.payMethods ?? [] });
+      const fromDevice = (d: RefData) => ({ c: d.camps, tests: d.tests, visit: null as QuickVisit | null, vitals: d.vitals ?? [], tpls: d.templates ?? [], care: d.careTemplates ?? [], team: d.team ?? [], methods: d.payMethods ?? [], meds: d.medicines ?? [] });
       if (offlineData) return fromDevice(offlineData);
       try {
-        const [c, tests, visit, vitals, tpls, care, members, methods] = await Promise.all([
+        const [c, tests, visit, vitals, tpls, care, members, methods, medRows] = await Promise.all([
           campsRepo.list(), testCatalog.list(), editId ? visitsRepo.get(editId) : Promise.resolve(null), vitalsRepo.list(), templatesRepo.list(),
-          loadTreatmentTemplates(), staffRepo.list(), paymentMethodsRepo.list(),
+          loadTreatmentTemplates(), staffRepo.list(), paymentMethodsRepo.list(), medicationsRepo.list().catch(() => []),
         ]);
+        const medicines: PickMedicine[] = medRows.map(m => ({ id: m.id, name: m.name, unit: m.unitOfMeasure }));
         const teamList: TeamMember[] = members.map(m => ({ id: m.id, name: m.name, role: m.role }));
         const careList = care.filter(x => x.id !== 'none');
         const methodNames = methodChoices(methods, 'Bills');
-        saveRefData(c, tests, { vitals, templates: tpls, careTemplates: careList, team: teamList, payMethods: methodNames });
-        return { c, tests, visit, vitals, tpls, care: careList, team: teamList, methods: methodNames };
+        saveRefData(c, tests, { vitals, templates: tpls, careTemplates: careList, team: teamList, payMethods: methodNames, medicines });
+        return { c, tests, visit, vitals, tpls, care: careList, team: teamList, methods: methodNames, meds: medicines };
       } catch (error) {
         const saved = !editId && isNetworkError(error) ? loadRefData() : null;
         if (!saved) throw error;
@@ -148,8 +155,9 @@ export default function QuickVisitFormPage() {
       }
     };
     load()
-      .then(({ c, tests, visit, vitals, tpls, care, team: members, methods }) => {
+      .then(({ c, tests, visit, vitals, tpls, care, team: members, methods, meds }) => {
         setVitalList(vitals.filter(v => v.active));
+        setMedList(meds);
         setCareTemplates(care);
         setTeam(members);
         setPayOptions(methods);
@@ -184,6 +192,7 @@ export default function QuickVisitFormPage() {
           setEcgImages(visit.attachments);
           setExtra(Object.fromEntries((visit.customVitals ?? []).map(c => [c.id, String(c.value)])));
           setChosen(visit.tests);
+          setRx(visit.medicines ?? []);
           setFee(String(visit.fee)); setFeeTouched(true); setFeePaid(visit.feePaid);
         }
       })
@@ -319,7 +328,7 @@ export default function QuickVisitFormPage() {
       dateOfBirth: f.dob || null, age: ageFromDob ?? num(f.age), gender: f.gender || '', mobileNumber: f.mobile.trim(),
       bpSystolic: num(f.sys), bpDiastolic: num(f.dia), pulse: num(f.pulse), temperatureF: num(f.temp), spo2: num(f.spo2),
       weightKg: num(f.weight), heightCm: num(f.height), bloodSugar: num(f.sugar), sugarType: num(f.sugar) === null ? '' : f.sugarType,
-      ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: withFindings, notes: f.notes.trim(), advice: f.advice.trim(),
+      ecgResult: f.ecgResult, ecgNotes: f.ecgNotes.trim(), tests: withFindings, medicines: rx.map(m => ({ ...m, dosage: m.dosage.trim() })), notes: f.notes.trim(), advice: f.advice.trim(),
       followUp: f.followUp, followUpNote: f.followUp ? f.followUpNote.trim() : '', leadStatus: f.leadStatus, contactConsent: f.contactConsent,
       customVitals, vitalTemplateId: templateId || null,
       doctorStaffId: doctor?.id ?? null, doctorName: doctor?.name ?? '',
@@ -331,7 +340,7 @@ export default function QuickVisitFormPage() {
     if ((num(fee) ?? 0) > 0 && feePaid && payMethod) memory.write('payMethod', payMethod);
     const clearForNext = () => {
       setF(EMPTY); setExtra({}); setLink(null); setMatches([]);
-      setEcgImages([]); setChosen([]); setTestSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
+      setEcgImages([]); setChosen([]); setTestSearch(''); setRx([]); setMedSearch(''); setFee(''); setFeeTouched(false); setFeePaid(false); setErrors([]);
       setSavedCount(c => c + 1);
       setSaving(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -642,6 +651,32 @@ export default function QuickVisitFormPage() {
           <ImageAttachments images={ecgImages} onChange={setEcgImages} itemLabel={t('Report')} uploadedTitle={t('Photo added')} />
         </CardContent>
       </Card>
+
+      {prescribing && (
+        <Card>
+          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Pill className="h-4 w-4" />{t('Medicines')}</CardTitle></CardHeader>
+          <CardContent className="grid gap-3">
+            <p className="text-xs text-muted-foreground">{t('Prescribe medicines from the pharmacy list. Saving sends them to the pharmacy, which dispenses them from stock and makes a separate bill.')}</p>
+            <Input aria-label={t('Search medicines')} placeholder={t('Search medicines')} value={medSearch} onChange={e => setMedSearch(e.target.value)} />
+            {medSearch.trim() !== '' && (
+              <div className="flex flex-wrap gap-2">
+                {medList.filter(m => !rx.some(r => r.medicationId === m.id) && m.name.toLowerCase().includes(medSearch.trim().toLowerCase())).slice(0, 8).map(m => (
+                  <Button key={m.id} type="button" size="sm" variant="outline" onClick={() => { setRx(r => [...r, { medicationId: m.id, medicationName: m.name, dosage: '' }]); setMedSearch(''); }}>+ {m.name}{m.unit ? ` (${m.unit})` : ''}</Button>))}
+                {medList.filter(m => m.name.toLowerCase().includes(medSearch.trim().toLowerCase())).length === 0 && <p className="text-sm text-muted-foreground">{t('Not in the pharmacy list. Add it under Pharmacy, or write it in the notes.')}</p>}
+              </div>)}
+            {rx.map((m, i) => (
+              <div key={m.medicationId} className="flex items-start gap-2 rounded-md border p-3">
+                <div className="min-w-0 flex-1">
+                  <Label htmlFor={`qv-rx-${i}`} className="text-sm font-medium">{m.medicationName}</Label>
+                  <Input id={`qv-rx-${i}`} className="mt-1" value={m.dosage} placeholder={t('e.g., 1 tablet twice daily for 5 days')}
+                    onChange={e => setRx(r => r.map((x, j) => (j === i ? { ...x, dosage: e.target.value } : x)))} />
+                </div>
+                <Button type="button" variant="ghost" size="icon" aria-label={`${t('Remove')} ${m.medicationName}`} onClick={() => setRx(r => r.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
+              </div>))}
+            {rx.length === 0 && medSearch.trim() === '' && <p className="text-sm text-muted-foreground">{t('No medicines prescribed.')}</p>}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-3"><CardTitle className="text-base">{t('Notes and follow-up')}</CardTitle></CardHeader>

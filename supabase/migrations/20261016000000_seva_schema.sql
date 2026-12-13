@@ -703,6 +703,9 @@ alter table public.patient_tests add column if not exists result_fields jsonb;
 -- Tests and procedures usually have no cost. list_price / default_price stay the list price.
 alter table public.medications         add column if not exists cost_price    numeric(12, 2);
 alter table public.medications         add column if not exists selling_price numeric(12, 2);
+-- Materials: what the latest vendor bill charged (cost_price) apart from the price typed by hand (list_price).
+alter table public.materials          add column if not exists cost_price    numeric(12, 2);
+alter table public.materials          add column if not exists hsn_code      text default '';
 alter table public.medical_test_catalog add column if not exists cost_price    numeric(12, 2);
 alter table public.medical_test_catalog add column if not exists selling_price numeric(12, 2);
 -- The care note templates a medicine is for (any number). The "treatment" text stays the purpose shown in
@@ -1444,6 +1447,9 @@ declare
   trusted boolean := auth.role() is not distinct from 'service_role';
 begin
   if tg_op = 'INSERT' then
+    if new.walk_in and not trusted and not public.can_process_pharmacy() then
+      raise exception 'Walk-in sales are made by the pharmacy.';
+    end if;
     if not trusted or new.requested_by_staff_id is null then
       new.requested_by_staff_id := coalesce(public.current_staff_id(), new.requested_by_staff_id);
     end if;
@@ -2070,7 +2076,7 @@ language sql stable security invoker set search_path = public as $$
            coalesce(cost_price, list_price) as list_price, reorder_level, max_level
     from public.medications
     union all
-    select 'material', id, name, coalesce(unit_of_measure, ''), coalesce(category, ''), list_price, reorder_level, null::numeric
+    select 'material', id, name, coalesce(unit_of_measure, ''), coalesce(category, ''), coalesce(cost_price, list_price), reorder_level, null::numeric
     from public.materials
   ), totals as (
     select coalesce(medication_id, material_id) as item_id,
@@ -3311,6 +3317,346 @@ left join lateral (
 ) it on true
 left join public.stock_batches sb on sb.id = sm.batch_id
 where sm.source_type = 'bill' and sm.reason = 'dispensed';
+
+-- -----------------------------------------------------------------------------
+-- Vendors by category, and the pharmacy / materials lists built from vendor bills
+-- -----------------------------------------------------------------------------
+-- A supplier sells Pharmacy items, Materials, or Other things (any mix). A vendor bill has one of
+-- those categories too. Recording a bill adds the vendor, and each medicine or material on it,
+-- to the lists when they are not there yet (see record_vendor_bill below).
+alter table public.vendors add column if not exists categories text[] not null default '{Pharmacy}';
+alter table public.vendors drop constraint if exists vendors_categories_check;
+alter table public.vendors add constraint vendors_categories_check
+  check (cardinality(categories) > 0 and categories <@ array['Pharmacy', 'Material', 'Other']);
+alter table public.purchase_invoices add column if not exists category text not null default 'Pharmacy';
+alter table public.purchase_invoices drop constraint if exists purchase_invoices_category_check;
+alter table public.purchase_invoices add constraint purchase_invoices_category_check check (category in ('Pharmacy', 'Material', 'Other'));
+
+-- The list price is typed by hand and may stay empty; the cost comes from the latest vendor bill;
+-- the selling price is worked out at billing (list price less the discount given).
+alter table public.medications alter column list_price drop default;
+
+-- Lines of a Material or Other bill (a Pharmacy bill's lines are stock_batches). A material line adds
+-- to that material's stock; an Other line (no material) only records what was bought.
+create table if not exists public.purchase_invoice_items (
+  id                bigint generated always as identity primary key,
+  invoice_id        text not null references public.purchase_invoices (id) on delete cascade,
+  material_id       text references public.materials (id) on delete restrict,
+  product_name      text not null,                      -- as printed on the invoice
+  hsn_code          text default '',
+  unit              text default '',
+  batch_no          text default '',                    -- optional for materials
+  expiry_date       date,                               -- optional for materials
+  quantity          numeric(12, 2) not null,
+  free_quantity     numeric(12, 2) not null default 0,
+  purchase_rate     numeric(12, 2) not null default 0,  -- per unit, before discount and tax
+  discount_percent  numeric(6, 2) not null default 0,
+  gst_percent       numeric(5, 2) not null default 0,
+  line_amount       numeric(12, 2) not null default 0,  -- quantity x rate after discount, before tax
+  unit_cost         numeric(12, 4) not null default 0,  -- line amount over everything received
+  created_at        timestamptz not null default now()
+);
+alter table public.purchase_invoice_items add column if not exists mrp numeric(12, 2);  -- per unit, as printed (optional)
+alter table public.purchase_invoice_items drop constraint if exists purchase_invoice_items_check;
+alter table public.purchase_invoice_items add constraint purchase_invoice_items_check
+  check (quantity > 0 and free_quantity >= 0 and purchase_rate >= 0 and discount_percent between 0 and 100 and gst_percent between 0 and 100);
+create index if not exists purchase_invoice_items_invoice_idx on public.purchase_invoice_items (invoice_id);
+create unique index if not exists purchase_invoice_items_material_idx on public.purchase_invoice_items (invoice_id, material_id) where material_id is not null;
+
+create or replace function public.stamp_invoice_item() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.product_name := trim(new.product_name);
+  new.line_amount := round(new.quantity * new.purchase_rate * (1 - new.discount_percent / 100), 2);
+  new.unit_cost := round(new.line_amount / (new.quantity + new.free_quantity), 4);
+  return new;
+end
+$$;
+drop trigger if exists purchase_invoice_items_stamp on public.purchase_invoice_items;
+create trigger purchase_invoice_items_stamp before insert on public.purchase_invoice_items
+  for each row execute function public.stamp_invoice_item();
+
+-- A material line is a stock-in row (like a batch), and sets the material's cost from the latest bill.
+create or replace function public.sync_item_stock() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  inv public.purchase_invoices;
+begin
+  if new.material_id is null then return new; end if;
+  select * into inv from public.purchase_invoices where id = new.invoice_id;
+  insert into public.stock_movements
+    (material_id, quantity, unit_cost, reason, source_type, source_id, moved_on, note, recorded_by_staff_id, recorded_by_staff_name)
+  values (new.material_id, new.quantity + new.free_quantity, new.unit_cost, 'purchase', 'invoice', new.invoice_id, inv.invoice_date,
+          'Invoice ' || inv.invoice_number || ' · ' || inv.vendor_name, inv.recorded_by_staff_id, inv.recorded_by_staff_name);
+  update public.materials m set
+    cost_price = case when exists (select 1 from public.purchase_invoice_items o join public.purchase_invoices oi on oi.id = o.invoice_id
+                                   where o.material_id = new.material_id and o.id <> new.id and (oi.invoice_date, o.id) > (inv.invoice_date, new.id))
+                      then m.cost_price else new.unit_cost end,
+    list_price = case when new.mrp is null
+                        or exists (select 1 from public.purchase_invoice_items o join public.purchase_invoices oi on oi.id = o.invoice_id
+                                   where o.material_id = new.material_id and o.id <> new.id and o.mrp is not null and (oi.invoice_date, o.id) > (inv.invoice_date, new.id))
+                      then m.list_price else new.mrp end,
+    hsn_code = coalesce(nullif(m.hsn_code, ''), nullif(new.hsn_code, ''), m.hsn_code)
+  where m.id = new.material_id;
+  return new;
+end
+$$;
+drop trigger if exists purchase_invoice_items_sync_stock on public.purchase_invoice_items;
+create trigger purchase_invoice_items_sync_stock after insert on public.purchase_invoice_items
+  for each row execute function public.sync_item_stock();
+
+-- Deleting a line (or its invoice) takes its stock-in back out, unless that would leave less than was used.
+create or replace function public.remove_item_stock() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  have numeric;
+begin
+  if old.material_id is null then return old; end if;
+  select coalesce(sum(quantity), 0) into have from public.stock_movements where material_id = old.material_id;
+  if have - (old.quantity + old.free_quantity) < 0 then
+    raise exception 'Invoice line "%" cannot be removed: part of it has already been used.', old.product_name;
+  end if;
+  delete from public.stock_movements
+  where ctid = (select ctid from public.stock_movements where material_id = old.material_id and source_type = 'invoice' and source_id = old.invoice_id limit 1);
+  return old;
+end
+$$;
+drop trigger if exists purchase_invoice_items_remove_stock on public.purchase_invoice_items;
+create trigger purchase_invoice_items_remove_stock before delete on public.purchase_invoice_items
+  for each row execute function public.remove_item_stock();
+
+-- A bought batch sets the medicine's cost (latest bill wins) and fills in its manufacturer and HSN code when empty.
+create or replace function public.update_item_from_batch() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.medications m set
+    cost_price = case when exists (select 1 from public.stock_batches o
+                                   where o.medication_id = new.medication_id and o.id <> new.id and (o.invoice_date, o.id) > (new.invoice_date, new.id))
+                      then m.cost_price else round(new.unit_cost, 2) end,
+    -- The MRP printed on the latest bill that has one is the medicine's list price (MRP).
+    list_price = case when new.mrp is null
+                        or exists (select 1 from public.stock_batches o
+                                   where o.medication_id = new.medication_id and o.id <> new.id and o.mrp is not null and (o.invoice_date, o.id) > (new.invoice_date, new.id))
+                      then m.list_price else new.mrp end,
+    manufacturer = coalesce(nullif(m.manufacturer, ''), nullif(new.manufacturer, ''), m.manufacturer),
+    hsn_code = coalesce(nullif(m.hsn_code, ''), nullif(new.hsn_code, ''), m.hsn_code)
+  where m.id = new.medication_id;
+  return null;
+end
+$$;
+drop trigger if exists stock_batches_update_item on public.stock_batches;
+create trigger stock_batches_update_item after insert on public.stock_batches
+  for each row execute function public.update_item_from_batch();
+
+alter table public.purchase_invoice_items enable row level security;
+drop policy if exists purchase_invoice_items_select on public.purchase_invoice_items;
+drop policy if exists purchase_invoice_items_insert on public.purchase_invoice_items;
+drop policy if exists purchase_invoice_items_delete on public.purchase_invoice_items;
+create policy purchase_invoice_items_select on public.purchase_invoice_items for select to authenticated
+  using ((select public.is_active_staff()));
+create policy purchase_invoice_items_insert on public.purchase_invoice_items for insert to authenticated
+  with check ((select public.page_allowed('vendorBills')));
+create policy purchase_invoice_items_delete on public.purchase_invoice_items for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin'])));
+grant select, insert, delete on public.purchase_invoice_items to authenticated;
+-- Whoever may record invoices can delete one that has no lines (batches or items).
+drop policy if exists purchase_invoices_delete on public.purchase_invoices;
+create policy purchase_invoices_delete on public.purchase_invoices for delete to authenticated
+  using ((select public.has_role(array['Super Admin', 'Admin']))
+         or ((select public.page_allowed('vendorBills'))
+             and not exists (select 1 from public.stock_batches sb where sb.invoice_id = purchase_invoices.id)
+             and not exists (select 1 from public.purchase_invoice_items it where it.invoice_id = purchase_invoices.id)));
+
+-- Records a vendor bill in one step: the vendor (added when new, matched by GSTIN or name), each
+-- medicine or material on it (added to the Pharmacy / Materials list when new, matched by name and
+-- unit), the invoice and its lines. A refused line leaves nothing behind. It runs with the rights
+-- of the pharmacy / stores because Accounts may record bills but not edit the lists directly.
+--   vendor:  {id?, name, gstin, drugLicences, address, phone}
+--   invoice: {category, invoiceNumber, invoiceDate, subTotal, discountAmount, taxableAmount, gstAmount, rounding, totalAmount, notes}
+--   lines:   Pharmacy: {medicationId?, productName, unit, hsnCode, manufacturer, pack, batchNo, expiryDate, mrp, quantity, freeQuantity, purchaseRate, discountPercent, gstPercent}
+--            Material / Other: {materialId?, productName, unit, hsnCode, batchNo?, expiryDate?, quantity, freeQuantity, purchaseRate, discountPercent, gstPercent}
+create or replace function public.record_vendor_bill(vendor jsonb, invoice jsonb, lines jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  cat text := coalesce(nullif(invoice->>'category', ''), 'Pharmacy');
+  v public.vendors;
+  vname text := trim(coalesce(vendor->>'name', ''));
+  vgstin text := trim(coalesce(vendor->>'gstin', ''));
+  inv_id text;
+  l jsonb;
+  iname text;
+  iunit text;
+  item_id text;
+begin
+  if not public.page_allowed('vendorBills') then raise exception 'You are not allowed to record vendor bills.'; end if;
+  if cat not in ('Pharmacy', 'Material', 'Other') then raise exception 'Choose Pharmacy, Material or Other for this bill.'; end if;
+  if jsonb_typeof(lines) <> 'array' or jsonb_array_length(lines) = 0 then raise exception 'Add at least one line.'; end if;
+
+  -- The vendor: the one chosen, else one with the same GSTIN or name, else a new one.
+  if nullif(vendor->>'id', '') is not null then
+    select * into v from public.vendors where id = vendor->>'id';
+  end if;
+  if v.id is null and vgstin <> '' then
+    select * into v from public.vendors where upper(trim(gstin)) = upper(vgstin) limit 1;
+  end if;
+  if v.id is null and vname <> '' then
+    select * into v from public.vendors where lower(trim(name)) = lower(vname) limit 1;
+  end if;
+  if v.id is null then
+    if vname = '' then raise exception 'Vendor name is required.'; end if;
+    insert into public.vendors (name, gstin, drug_licence_numbers, address, phone_number, categories)
+    values (vname, vgstin, trim(coalesce(vendor->>'drugLicences', '')), trim(coalesce(vendor->>'address', '')), trim(coalesce(vendor->>'phone', '')), array[cat])
+    returning * into v;
+  elsif not (cat = any (v.categories)) then
+    update public.vendors set categories = categories || cat where id = v.id returning * into v;
+  end if;
+
+  insert into public.purchase_invoices
+    (vendor_id, vendor_name, vendor_gstin, vendor_drug_licences, category, invoice_number, invoice_date, bill_type, payment_status,
+     sub_total, discount_amount, taxable_amount, gst_amount, rounding, total_amount, notes, attachments)
+  values (v.id, v.name, coalesce(nullif(vgstin, ''), v.gstin, ''), coalesce(nullif(trim(coalesce(vendor->>'drugLicences', '')), ''), v.drug_licence_numbers, ''), cat,
+          invoice->>'invoiceNumber', (invoice->>'invoiceDate')::date, 'Credit', 'Unpaid',
+          coalesce(nullif(invoice->>'subTotal', '')::numeric, 0), coalesce(nullif(invoice->>'discountAmount', '')::numeric, 0),
+          coalesce(nullif(invoice->>'taxableAmount', '')::numeric, 0), coalesce(nullif(invoice->>'gstAmount', '')::numeric, 0),
+          coalesce(nullif(invoice->>'rounding', '')::numeric, 0), coalesce(nullif(invoice->>'totalAmount', '')::numeric, 0),
+          nullif(invoice->>'notes', ''),
+          coalesce((select array_agg(a) from jsonb_array_elements_text(coalesce(invoice->'attachments', '[]'::jsonb)) a), '{}'))
+  returning id into inv_id;
+
+  for l in select value from jsonb_array_elements(lines) loop
+    iname := trim(coalesce(l->>'productName', ''));
+    iunit := coalesce(nullif(trim(coalesce(l->>'unit', '')), ''), 'unit');
+    if coalesce(nullif(l->>'quantity', '')::numeric, 0) <= 0 then
+      raise exception 'Line "%": quantity must be more than zero.', coalesce(nullif(iname, ''), 'item');
+    end if;
+    if coalesce(nullif(l->>'purchaseRate', '')::numeric, 0) < 0 then
+      raise exception 'Line "%": the rate cannot be negative.', coalesce(nullif(iname, ''), 'item');
+    end if;
+    if cat = 'Pharmacy' and (nullif(trim(coalesce(l->>'batchNo', '')), '') is null or nullif(l->>'expiryDate', '') is null) then
+      raise exception 'Line "%": a batch number and expiry date are needed for medicines.', coalesce(nullif(iname, ''), 'item');
+    end if;
+    if cat = 'Pharmacy' then
+      item_id := nullif(l->>'medicationId', '');
+      if item_id is null then
+        if iname = '' then raise exception 'Every line needs a medicine name.'; end if;
+        select id into item_id from public.medications where lower(trim(name)) = lower(iname) and lower(trim(coalesce(unit_of_measure, ''))) = lower(iunit) limit 1;
+        if item_id is null then
+          insert into public.medications (name, treatment, list_price, unit_of_measure, manufacturer, hsn_code)
+          values (iname, '', null, iunit, trim(coalesce(l->>'manufacturer', '')), trim(coalesce(l->>'hsnCode', '')))
+          returning id into item_id;
+        end if;
+      end if;
+      insert into public.stock_batches
+        (invoice_id, medication_id, product_name, hsn_code, manufacturer, pack, batch_no, expiry_date, mrp, quantity, free_quantity,
+         purchase_rate, discount_percent, gst_percent)
+      values (inv_id, item_id, coalesce(nullif(iname, ''), (select name from public.medications where id = item_id)), trim(coalesce(l->>'hsnCode', '')),
+              trim(coalesce(l->>'manufacturer', '')), trim(coalesce(l->>'pack', '')), l->>'batchNo', (l->>'expiryDate')::date, nullif(l->>'mrp', '')::numeric,
+              (l->>'quantity')::numeric, coalesce(nullif(l->>'freeQuantity', '')::numeric, 0), coalesce(nullif(l->>'purchaseRate', '')::numeric, 0),
+              coalesce(nullif(l->>'discountPercent', '')::numeric, 0), coalesce(nullif(l->>'gstPercent', '')::numeric, 0));
+    else
+      if iname = '' then raise exception 'Every line needs a name.'; end if;
+      item_id := null;
+      if cat = 'Material' then
+        item_id := nullif(l->>'materialId', '');
+        if item_id is null then
+          select id into item_id from public.materials where lower(trim(name)) = lower(iname) limit 1;
+          if item_id is null then
+            insert into public.materials (name, category, unit_of_measure, list_price, hsn_code)
+            values (iname, '', iunit, null, trim(coalesce(l->>'hsnCode', '')))
+            returning id into item_id;
+          end if;
+        end if;
+      end if;
+      insert into public.purchase_invoice_items
+        (invoice_id, material_id, product_name, hsn_code, unit, batch_no, expiry_date, mrp, quantity, free_quantity, purchase_rate, discount_percent, gst_percent)
+      values (inv_id, item_id, iname, trim(coalesce(l->>'hsnCode', '')), iunit, trim(coalesce(l->>'batchNo', '')), nullif(l->>'expiryDate', '')::date, nullif(l->>'mrp', '')::numeric,
+              (l->>'quantity')::numeric, coalesce(nullif(l->>'freeQuantity', '')::numeric, 0), coalesce(nullif(l->>'purchaseRate', '')::numeric, 0),
+              coalesce(nullif(l->>'discountPercent', '')::numeric, 0), coalesce(nullif(l->>'gstPercent', '')::numeric, 0));
+    end if;
+  end loop;
+  return inv_id;
+end
+$$;
+grant execute on function public.record_vendor_bill(jsonb, jsonb, jsonb) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Medicines prescribed on a quick visit go to the pharmacy
+-- -----------------------------------------------------------------------------
+-- A quick visit lists the medicines prescribed ([{medicationId, medicationName, dosage}]). They
+-- become an ordinary pharmacy order that the pharmacy dispenses from the usual batch stock, which
+-- makes a separate pharmacy bill. The person need not be a registered patient: the order then
+-- belongs to the visit (quick_visit_id) and carries the name.
+alter table public.quick_visits add column if not exists medicines jsonb not null default '[]'::jsonb;
+alter table public.pharmacy_orders alter column patient_id drop not null;
+alter table public.pharmacy_orders add column if not exists quick_visit_id text references public.quick_visits (id) on delete set null;
+alter table public.pharmacy_orders add column if not exists patient_name text;
+create unique index if not exists pharmacy_orders_visit_open_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null and status = 'Requested';
+create index if not exists pharmacy_orders_visit_idx on public.pharmacy_orders (quick_visit_id) where quick_visit_id is not null;
+-- A walk-in sale: medicines sold over the counter to someone who is not a patient of the hospital,
+-- often on a prescription written elsewhere. It is made by the pharmacy and dispensed like any order.
+alter table public.pharmacy_orders add column if not exists walk_in boolean not null default false;
+alter table public.pharmacy_orders add column if not exists customer_mobile text;
+alter table public.pharmacy_orders add column if not exists prescriber text;
+alter table public.pharmacy_orders drop constraint if exists pharmacy_orders_who_check;
+alter table public.pharmacy_orders add constraint pharmacy_orders_who_check
+  check (patient_id is not null or quick_visit_id is not null or walk_in);
+do $$ begin
+  alter table public.pharmacy_orders add constraint pharmacy_orders_walk_in_check
+    check (not walk_in or length(trim(coalesce(patient_name, ''))) > 0);
+exception when duplicate_object then null; end $$;
+
+-- Keeps the visit's open pharmacy order in step with its medicines: sent when medicines are added,
+-- changed while it is still waiting, withdrawn when they are all removed. Once the pharmacy has
+-- dispensed it, the visit's medicines no longer make another order.
+create or replace function public.quick_visit_sync_order() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  meds jsonb := coalesce(new.medicines, '[]'::jsonb);
+  open_id uuid;
+  done_id uuid;
+begin
+  if jsonb_typeof(meds) <> 'array' then return null; end if;
+  select id into open_id from public.pharmacy_orders where quick_visit_id = new.id and status = 'Requested';
+  if jsonb_array_length(meds) = 0 then
+    if open_id is not null then update public.pharmacy_orders set status = 'Cancelled' where id = open_id; end if;
+    return null;
+  end if;
+  if open_id is not null then
+    update public.pharmacy_orders set items = meds, patient_id = new.converted_patient_id, patient_name = new.name
+     where id = open_id and (items is distinct from meds or patient_id is distinct from new.converted_patient_id or patient_name is distinct from new.name);
+    return null;
+  end if;
+  select id into done_id from public.pharmacy_orders where quick_visit_id = new.id and status = 'Dispensed' limit 1;
+  if done_id is null then
+    insert into public.pharmacy_orders (patient_id, quick_visit_id, patient_name, items, notes, requested_by_staff_id)
+    values (new.converted_patient_id, new.id, new.name, meds, 'From a quick visit' || case when new.advice <> '' then ': ' || new.advice else '' end, new.created_by_staff_id);
+  end if;
+  return null;
+end
+$$;
+drop trigger if exists quick_visits_sync_order on public.quick_visits;
+create trigger quick_visits_sync_order after insert or update of medicines, converted_patient_id, name on public.quick_visits
+  for each row execute function public.quick_visit_sync_order();
+
+-- The pharmacists are told about a new order by the visitor's name when there is no patient record.
+create or replace function public.notify_pharmacy_events() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  name text := coalesce((select first_name || ' ' || last_name from public.patients where id = new.patient_id), new.patient_name, 'Quick visit');
+  medicines text := (select string_agg(item ->> 'medicationName', ', ') from jsonb_array_elements(new.items) item);
+  link text := case when new.patient_id is null then '/pharmacy-orders' else '/patients/' || lpad(new.patient_id::text, 3, '0') end;
+begin
+  if new.walk_in then return null; end if;
+  if tg_op = 'INSERT' then
+    perform public.notify(public.staff_for_duty('dispense'), 'pharmacy_order', 'New pharmacy order', name || ' · ' || coalesce(medicines, ''), '/pharmacy-orders');
+  elsif old.status is distinct from 'Dispensed' and new.status = 'Dispensed' then
+    perform public.notify(array[new.requested_by_staff_id], 'dispensed', 'Medicines dispensed', name || ' · ' || coalesce(medicines, ''), case when new.patient_id is null then '/pharmacy-orders' else link || '?tab=medicines' end);
+  end if;
+  return null;
+exception when others then
+  return null;
+end
+$$;
 
 -- -----------------------------------------------------------------------------
 -- Speed for the everyday screens

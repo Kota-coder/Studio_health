@@ -74,7 +74,7 @@ export default function MaterialFormPage() {
     let price: number | undefined;
     if (listPrice.trim() !== '') {
       price = Number(listPrice);
-      if (!Number.isFinite(price) || price < 0) return invalid('Check the price', 'List price must be 0 or more, or left empty.');
+      if (!Number.isFinite(price) || price < 0) return invalid('Check the price', 'MRP must be 0 or more, or left empty.');
     }
     const reorderValue = reorderLevel.trim() === '' ? null : Number(reorderLevel);
     if (reorderValue !== null && (!Number.isFinite(reorderValue) || reorderValue < 0)) return invalid('Check the refill level', 'Enter 0 or more, or leave it empty.');
@@ -125,7 +125,7 @@ export default function MaterialFormPage() {
               <Input id="unitOfMeasure" value={unitOfMeasure} onChange={e => setUnitOfMeasure(e.target.value)} placeholder="e.g., pack, box, each, roll" />
             </div>
             <div>
-              <Label htmlFor="listPrice">List price (₹) per unit (optional)</Label>
+              <Label htmlFor="listPrice">MRP (₹) per unit (optional)</Label>
               <Input id="listPrice" type="number" inputMode="decimal" value={listPrice} onChange={e => setListPrice(e.target.value)} placeholder="e.g., 250.00" min="0" step="0.01" />
             </div>
           </div>

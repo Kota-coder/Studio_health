@@ -11,10 +11,11 @@ import { fileToAiDataUrl } from '@/lib/ai-files';
 
 // "Scan …": pick or take a photo (or a PDF), have the AI read it, and hand the result to the
 // form as a draft. Nothing is saved here; the person checks what was filled in.
-export function AiScanButton<T>({ label, scan, onResult, disabled, className }: {
+export function AiScanButton<T>({ label, scan, onResult, onFile, disabled, className }: {
   label: string;
   scan: (dataUrl: string) => Promise<AiResult<T>>;
   onResult: (data: T) => void;
+  onFile?: (file: File) => void; // the picked file, e.g. to keep the photo with the record
   disabled?: boolean;
   className?: string;
 }) {
@@ -28,6 +29,7 @@ export function AiScanButton<T>({ label, scan, onResult, disabled, className }: 
     event.target.value = '';
     if (!file) return;
     setBusy(true);
+    onFile?.(file);
     try {
       const result = await scan(await fileToAiDataUrl(file));
       if (result.error) toast({ title: t('Could not read it'), description: t(AI_ERROR_MESSAGES[result.error]), variant: 'destructive' });

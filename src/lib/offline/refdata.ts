@@ -8,7 +8,8 @@ import type { MedicalTestCatalogItem } from '@/types/medicalTestCatalogItem';
 const KEY = 'seva.quickVisit.refdata';
 
 export interface RefData { savedAt: number; camps: Camp[]; tests: MedicalTestCatalogItem[]; vitals?: VitalType[]; templates?: VitalTemplate[];
-  careTemplates?: TreatmentTemplate[]; team?: TeamMember[]; payMethods?: string[] }
+  careTemplates?: TreatmentTemplate[]; team?: TeamMember[]; payMethods?: string[]; medicines?: PickMedicine[] }
+export interface PickMedicine { id: string; name: string; unit: string }
 export interface TeamMember { id: number; name: string; role: string }
 
 export function saveRefData(camps: Camp[], tests: MedicalTestCatalogItem[], extra: Partial<Omit<RefData, 'savedAt' | 'camps' | 'tests'>> = {}) {
