@@ -21,20 +21,21 @@ export const PAGE_ROLES = {
   // Claims to insurers and schemes such as Aarogyasri: sent, followed up and settled by the billing staff.
   insuranceClaims: ["Super Admin", "Admin", "Receptionist", "Accounts"],
   // The pharmacy's queue of medicines ordered on patient pages (home_summary() likewise).
-  pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
+  pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible
   // for taking payments can open it too (src/config/responsibilities.ts).
-  billing: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Pharmacist"],
+  // Nurses see only the bills of the patients assigned to them, on the patient page.
+  billing: ["Super Admin", "Admin", "Doctor", "Receptionist", "Accounts", "Pharmacist"],
   // Discounts over the limits wait here for the Super Admin.
   approvals: ["Super Admin"],
   payments: ["Super Admin", "Admin", "Doctor", "Accounts"],
   financialDashboard: ["Super Admin", "Admin", "Doctor", "Accounts"],
   patientCare: ["Super Admin", "Admin", "Doctor", "Nurse"],
-  medications: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
-  materials: ["Super Admin", "Admin", "Doctor", "Nurse"],
+  medications: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
+  materials: ["Super Admin", "Admin", "Doctor"],
   // Also who may record stock entries (the database enforces the same).
-  inventory: ["Super Admin", "Admin", "Doctor", "Nurse", "Accounts", "Pharmacist"],
-  vendors: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
+  inventory: ["Super Admin", "Admin", "Doctor", "Accounts", "Pharmacist"],
+  vendors: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
   // Supplier invoices with their batches (the database enforces the same).
   vendorBills: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
   // Stock given back by patients (with the refund) and sent back to vendors (with the credit).
@@ -47,8 +48,9 @@ export const PAGE_ROLES = {
   paymentMethods: ["Super Admin"],
   hospitalProfile: ["Super Admin"],
   duty: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Lab Technician", "Pharmacist"],
-  medicalTests: ["Super Admin", "Admin", "Doctor", "Nurse"],
-  referringDoctors: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
+  // The price list of tests: nurses request tests from the patient page without it.
+  medicalTests: ["Super Admin", "Admin", "Doctor"],
+  referringDoctors: ["Super Admin", "Admin", "Doctor", "Receptionist"],
   admin: ["Super Admin"],
 } satisfies Record<string, StaffRole[]>;
 

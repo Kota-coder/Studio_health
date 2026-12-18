@@ -119,10 +119,10 @@ begin
   from public.hospital_profile where id = 1 and page_access ? page;
   if roles is null then
     roles := case page
-      when 'billing' then array['Admin', 'Doctor', 'Nurse', 'Receptionist', 'Accounts', 'Pharmacist']
+      when 'billing' then array['Admin', 'Doctor', 'Receptionist', 'Accounts', 'Pharmacist']
       when 'payments' then array['Admin', 'Doctor', 'Accounts']
       when 'financialDashboard' then array['Admin', 'Doctor', 'Accounts']
-      when 'inventory' then array['Admin', 'Doctor', 'Nurse', 'Accounts', 'Pharmacist']
+      when 'inventory' then array['Admin', 'Doctor', 'Accounts', 'Pharmacist']
       when 'vendorBills' then array['Admin', 'Accounts', 'Pharmacist']
       when 'pharmacyReport' then array['Admin', 'Accounts', 'Pharmacist']
       when 'returns' then array['Admin', 'Accounts', 'Pharmacist']
@@ -146,6 +146,21 @@ language sql stable security definer set search_path = public as $$
   select public.page_allowed('billing')
          or public.responsible('performTests') or public.responsible('dispense')
          or public.responsible('collectPayments') or public.responsible('collectPharmacy')
+$$;
+
+-- Whether the signed-in staff member is on this patient's care team (attending doctor or nurse,
+-- or assigned to the patient). A nurse sees the bills of these patients and no others.
+create or replace function public.is_my_patient(p_patient_id bigint) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  -- plpgsql (not sql) because this is defined before the patients table exists.
+  return p_patient_id is not null and exists (
+    select 1 from public.patients p
+    where p.id = p_patient_id
+      and (p.attending_doctor_id = public.current_staff_id() or p.attending_nurse_id = public.current_staff_id()
+           or public.current_staff_id() = any (coalesce(p.assigned_staff_ids, '{}')))
+  );
+end
 $$;
 
 -- Notifications. Who to tell, and the one function that writes them. Notifying never stops
@@ -942,6 +957,14 @@ create index if not exists stock_movements_medication_idx on public.stock_moveme
 create index if not exists stock_movements_material_idx on public.stock_movements (material_id, created_at desc) where material_id is not null;
 -- No repeats of reference data. Each index is skipped (with a notice) if the data already holds
 -- duplicates, so this file can still be re-run; clean the duplicates up, then run it again.
+-- One person is registered once: the same mobile number (last 10 digits) and the same ID number
+-- (spaces and case ignored; Aadhaar is kept as its last four digits). Family members can share a
+-- mobile number, because each has an ID of their own.
+do $$ begin create unique index if not exists patients_person_idx on public.patients (
+    right(regexp_replace(coalesce(mobile_number, ''), '\D', '', 'g'), 10),
+    lower(regexp_replace(coalesce(id_number, ''), '\s', '', 'g')))
+  where length(regexp_replace(coalesce(mobile_number, ''), '\D', '', 'g')) >= 10 and trim(coalesce(id_number, '')) <> '';
+exception when unique_violation then raise notice 'patients_person_idx skipped: duplicate patients exist'; end $$;
 do $$ begin create unique index if not exists vendors_name_idx on public.vendors (lower(trim(name)));
 exception when unique_violation then raise notice 'vendors_name_idx skipped: duplicate vendor names exist'; end $$;
 do $$ begin create unique index if not exists vendors_gstin_idx on public.vendors (upper(trim(gstin))) where coalesce(trim(gstin), '') <> '';
@@ -2227,7 +2250,7 @@ begin
   end if;
 
   -- Pharmacy orders waiting to be dispensed, and dispensed today.
-  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Nurse', 'Pharmacist']) and public.module_on('pharmacyOrders') then
+  if public.has_role(array['Super Admin', 'Admin', 'Doctor', 'Pharmacist']) and public.module_on('pharmacyOrders') then
     result := result || (select jsonb_build_object('pharmacy', jsonb_build_object(
       'waiting', count(*) filter (where status = 'Requested'),
       'dispensedToday', count(*) filter (where status = 'Dispensed' and (dispensed_at at time zone tz)::date = today)))
@@ -2403,7 +2426,8 @@ drop policy if exists bills_update on public.bills;
 drop policy if exists bills_delete on public.bills;
 -- Bills and payments are visible only to the roles the hospital allows on those pages
 -- (Hospital Profile → Who can see what; can_see_bills() and page_allowed()).
-create policy bills_select on public.bills for select to authenticated using ((select public.can_see_bills()));
+create policy bills_select on public.bills for select to authenticated
+  using ((select public.can_see_bills()) or ((select public.has_role(array['Nurse'])) and (select public.is_my_patient(patient_id))));
 create policy bills_insert on public.bills for insert to authenticated with check ((select public.can_see_bills()));
 create policy bills_update on public.bills for update to authenticated
   using ((select public.can_see_bills())) with check ((select public.can_see_bills()));

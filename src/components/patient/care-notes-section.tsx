@@ -49,7 +49,7 @@ export function CareNotesSection({ patient, orders, onOrdersChanged, openForm: o
   const templates = useLoadOnce(loadTreatmentTemplates);
   const medications = useLoadOnce(loadMedications);
   const [showForm, setShowForm] = useState(false);
-  const { pharmacyOn, canSendToPharmacy, canProcessPharmacy, canCollect: canCollectFor } = useWorkflow();
+  const { pharmacyOn, canSendToPharmacy, canProcessPharmacy, canCollect: canCollectFor, canSeeBills } = useWorkflow();
   const canCollect = canCollectFor('Pharmacy');
   const [dispensing, setDispensing] = useState<PharmacyOrder | null>(null);
   const patientName = `${patient.firstName} ${patient.lastName}`;
@@ -263,13 +263,14 @@ function NoteCard({ note, templates, onBill, pharmacy }: { note: CareNote; templ
 // Where a note's medicines stand with the pharmacy, with the next step for this person.
 function PharmacyStatus({ order, onSend, onDispense, canCollect }: NotePharmacy) {
   const t = useT();
+  const { canSeeBills } = useWorkflow();
   const bill = order?.bill;
   return (
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background p-2 text-xs">
       <span className="text-muted-foreground">
         {!order ? t('Not sent to the pharmacy')
           : order.status === 'Requested' ? t('Sent to the pharmacy · waiting')
-            : bill ? `${t('Dispensed')} · ${bill.code ?? bill.id} · ${formatINR(bill.amount)} · ${t(bill.status)}` : t('Dispensed')}
+            : bill && canSeeBills ? `${t('Dispensed')} · ${bill.code ?? bill.id} · ${formatINR(bill.amount)} · ${t(bill.status)}` : t('Dispensed')}
       </span>
       <span className="flex gap-2">
         {onSend && <Button size="sm" variant="outline" onClick={onSend}><Send className="mr-2 h-3 w-3" /> {t('Send to Pharmacy')}</Button>}

@@ -51,12 +51,12 @@ export default function PatientDetailPage() {
   const params = useParams();
   const router = useRouter();
   const t = useT();
-  const { labOn, canRequest, canProcessLab, canSeeBills, canOpenPage } = useWorkflow();
+  const { labOn, canRequest, canProcessLab, canSeeBills, canSeeBillsOf, mayLoadPatientBills, canOpenPage } = useWorkflow();
   const { toast } = useToast();
   const { isOn } = useFeatures();
   const currentUser = useStaff();
   const patientId = parseInt(String(params.patientId ?? ''), 10);
-  const billingOn = canSeeBills; // billing is on and this person may see bills
+  const loadBills = mayLoadPatientBills; // billing is on and this person may be shown some bills (the database limits a nurse to her own patients)
   const referralsOn = isOn('referringDoctors');
   const pharmacyOn = isOn('pharmacyOrders');
 
@@ -94,7 +94,7 @@ export default function PatientDetailPage() {
     Promise.all([
       patientsRepo.get(patientId),
       staffRepo.list(),
-      billingOn ? billsRepo.list({ patientId }) : Promise.resolve([]),
+      loadBills ? billsRepo.list({ patientId }) : Promise.resolve([]),
     ])
       .then(async ([found, staffList, billList]) => {
         if (cancelled) return;
@@ -115,7 +115,7 @@ export default function PatientDetailPage() {
         if (!cancelled) setNotFound(true);
       });
     return () => { cancelled = true; };
-  }, [patientId, billingOn, referralsOn, router, toast]);
+  }, [patientId, loadBills, referralsOn, router, toast]);
 
   // Re-reads the patient (with notes, tests and audit trail) after a change is saved.
   const reloadPatient = useCallback(async () => {
@@ -161,6 +161,7 @@ export default function PatientDetailPage() {
     patient.gender ? t(patient.gender) : null,
   ].filter(Boolean).join(' · ');
   const allergic = hasAllergies(patient.allergies);
+  const billingOn = canSeeBillsOf(patient); // bills are shown for this patient
   const canBill = billingOn && canOpenPage('billing');
   const openTests = requests.filter(isOpenRequest).length;
   const waitingMeds = orders.filter(o => o.status === 'Requested').length;
@@ -256,7 +257,7 @@ export default function PatientDetailPage() {
 
         {billingOn && (
           <TabsContent value="bills" className="mt-6">
-            <PatientBillsCard patientId={patient.id} bills={bills} />
+            <PatientBillsCard patientId={patient.id} bills={bills} readOnly={!canOpenPage('billing')} />
           </TabsContent>
         )}
       </Tabs>

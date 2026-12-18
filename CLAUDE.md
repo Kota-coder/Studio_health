@@ -25,6 +25,7 @@ descriptions; this file holds the map, the rules and the lessons learned. Do not
 | Hard-coded flags | `src/config/features.ts` (`PATIENT_DATA_REQUESTS_ENABLED = false`) |
 | Hooks | `src/hooks/use-features.ts` (`isOn(key)`), `use-workflow.ts` (`canProcessPharmacy`, `canCollect`) |
 | Types | `src/types/*` (field names are the camelCase of the DB columns) |
+| Care-team check | `src/lib/assignment.ts` (`isAssignedTo`) and SQL `is_my_patient()` |
 | Translations (Telugu) | `src/lib/i18n/te/{ai,common,money,patients,staff-setup,stock}.ts` |
 | Offline entry | `public/sw.js`, `public/offline.html`, `src/lib/offline/{queue,refdata,sync}.ts`, `src/components/offline-queue.tsx` |
 | AI (scan, summaries) | `src/ai/{actions,messages,provider,flows}` |
@@ -41,7 +42,7 @@ returns, set-password, staff, vendor-bills, vendors, vital-types.
 
 ## 2. Features (one line each; details in the README)
 
-- **Patients:** one-page registration, patient type (inpatient / outpatient / other), care notes and templates, tests, Bed/ICU/pharmacy/lab bills.
+- **Patients:** one-page registration, patient type (inpatient / outpatient / other), care notes and templates, tests, Bed/ICU/pharmacy/lab bills. A person is registered once: unique on mobile number + ID number (`patients_person_idx`); the form looks them up as the number and ID are typed and links to the existing profile (`patients.findByPersonKey`). The patient name on a bill links to the patient page.
 - **Billing and payments:** bills, discounts with approval (`decide_discount`), payment methods, payments out (salaries, vendors, doctor and referral fees), financial dashboard.
 - **Pharmacy:** medicines with manufacturer, HSN, MRP, cost, reorder levels; pharmacy orders from care notes and quick visits; **walk-in sales** (no patient, pharmacist only; Schedule H1/X needs *Prescribed by*); purpose links to care templates; returns by patients and to vendors.
 - **Vendors and stock:** vendor categories (pharmacy / material / other); **vendor bills build the item lists** through `record_vendor_bill` (name, batch, expiry, cost; MRP optional and left blank when absent); photo of the bill kept; stock is per batch, earliest expiry first; cost of an item sold is tied to its batch; pharmacy report.
@@ -75,6 +76,8 @@ Rules to keep:
 - `bills.patient_id` and `pharmacy_orders.patient_id` are **nullable** (quick-visit and walk-in bills have no patient).
 - `guard_doctor_fee` stops anyone but Admin/Accounts changing a patient's doctor-fee payment link; `guard_pharmacy_bill` guards pharmacy bills.
 - `notify_pharmacy_events` is defined twice in the schema file; the later definition wins.
+- **Role access (keep UI and database in step):** the page roles are `PAGE_ROLES` in `src/config/permissions.ts` and `roles_for_page()` in the schema. **Nurses** have no Billing, Pharmacy, Pharmacy Orders, Inventory, Vendors, Materials, Medical Tests (price list), Referrals or Payments pages and no financial dashboard; money (bill amounts, test prices, doctor/referral fees, dispensed amounts) is hidden from anyone for whom `useWorkflow().canSeeBills` is false. The one exception is `bills_select`: a nurse reads (never writes) the bills of patients on her care team, shown read-only on the patient page via `canSeeBillsOf(patient)`. Nurses can open every patient clinically. The nav item for Pharmacy Orders is opened only by pharmacy duties (`dispense`, `collectPharmacy`), not by `sendToPharmacy`.
+- Known limit: `patients.doctor_fee` / `referral_fee` and the medicine/test price lists are readable by any active staff at the database level (the UI hides them); a column-level split would need a view.
 - Write a Telugu string for every new visible label (append to `te/stock.ts`); **check for duplicate keys across all files in `te/` first**.
 - Add a module key in `src/config/modules.ts` for any switchable area, and decide whether the light preset turns it off.
 
@@ -122,6 +125,7 @@ People change their password on `/profile`; `/set-password` is for invites.
 
 - Scratch Postgres 16 for schema tests; a small mock Supabase server plus Playwright for browser checks (phone 390px and
   desktop 1280px; check no sideways scroll and no console errors). Chromium is pre-installed; use `require('playwright')`.
+- The mock's `home_summary` does not apply the SQL role gates (a Nurse still sees the Bills tile in it); check role gating on the real function or a scratch Postgres (stub `auth`, `storage`, grants to `authenticated`, then `set role authenticated` + `request.jwt.claim.sub`). `initdb` must run as the `postgres` user in `/tmp/pgs`.
 - Tests tick the consent box (`#qvConsent`) and enter BP on the quick-visit form. Dispensing is the **Pharmacist** duty, so run
   pharmacy tests as a Pharmacist.
 - `check.yml` runs `tsc` and `build` on PRs and `main` (Node 22).

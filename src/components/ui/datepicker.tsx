@@ -22,9 +22,10 @@ interface DatepickerProps {
   placeholderText?: string; // Added for explicit placeholder on button text
   disabled?: (date: Date) => boolean; // Optional disabled prop
   defaultMonth?: Date; // Month to show when nothing is selected (e.g. 1980 for a date of birth)
+  iconOnly?: boolean; // just the calendar button (next to a box that already shows the date)
 }
 
-const Datepicker = ({ selected, onDateChange, placeholder = "Pick a date", triggerClassName, placeholderText, disabled, defaultMonth }: DatepickerProps) => {
+const Datepicker = ({ selected, onDateChange, placeholder = "Pick a date", triggerClassName, placeholderText, disabled, defaultMonth, iconOnly }: DatepickerProps) => {
   const [isOpen, setIsOpen] = React.useState(false);
 
   return (
@@ -32,14 +33,15 @@ const Datepicker = ({ selected, onDateChange, placeholder = "Pick a date", trigg
       <PopoverTrigger asChild>
         <Button
           variant={"outline"}
+          aria-label={iconOnly ? placeholderText || placeholder : undefined}
           className={cn(
             "w-full justify-start text-left font-normal", // Default full width
             !selected && "text-muted-foreground",
             triggerClassName // Apply custom class for trigger
           )}
         >
-          <CalendarIconLucide className="mr-2 h-4 w-4" />
-          {selected && isValid(selected) ? format(selected, "dd/MM/yyyy") : <span>{placeholderText || placeholder}</span>}
+          <CalendarIconLucide className={cn('h-4 w-4 shrink-0', !iconOnly && 'mr-2')} />
+          {!iconOnly && (selected && isValid(selected) ? format(selected, "dd/MM/yyyy") : <span>{placeholderText || placeholder}</span>)}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-auto p-0" align="start">

@@ -13,6 +13,7 @@ import { scanLabReport } from '@/ai/actions';
 import { AttachmentPicker } from '@/components/patient/attachment-picker';
 import { useStaff } from '@/context/AuthContext';
 import { useFeatures } from '@/hooks/use-features';
+import { useWorkflow } from '@/hooks/use-workflow';
 import { useToast } from '@/hooks/use-toast';
 import { bills as billsRepo, patients as patientsRepo, testRequests } from '@/lib/data';
 import { formatINR, toDMY } from '@/lib/format';
@@ -40,6 +41,7 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
   const { toast } = useToast();
   const currentUser = useStaff();
   const { isOn } = useFeatures();
+  const { canSeeBills } = useWorkflow();
   const [testTypeId, setTestTypeId] = useState(request?.testTypeId ?? '');
   const [fields, setFields] = useState<TestFieldData>({});
   const [testDate, setTestDate] = useState(() => toDMY(new Date())); // usually logged the day it's done
@@ -124,7 +126,7 @@ export function TestForm({ patient, catalog, staff, request, onSaved, onCancel }
           <SelectContent>
             {request && !catalog?.some(test => test.id === request.testTypeId) && <SelectItem value={request.testTypeId}>{request.testTypeName}</SelectItem>}
             {(catalog ?? []).map(test => (
-              <SelectItem key={test.id} value={test.id}>{test.name}{sellingPriceOf(test) ? ` (${formatINR(sellingPriceOf(test))})` : ''}</SelectItem>
+              <SelectItem key={test.id} value={test.id}>{test.name}{canSeeBills && sellingPriceOf(test) ? ` (${formatINR(sellingPriceOf(test))})` : ''}</SelectItem>
             ))}
           </SelectContent>
         </Select>

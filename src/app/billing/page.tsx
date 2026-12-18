@@ -19,7 +19,7 @@ import { useToast } from '@/hooks/use-toast';
 import { usePaymentMethods } from '@/hooks/use-payment-methods';
 import { bills as billsRepo, quickVisits as visitsRepo, staff as staffRepo } from '@/lib/data';
 import { downloadCsv, csvFilename } from '@/lib/csv';
-import { DMY, formatDate, formatINR } from '@/lib/format';
+import { DMY, formatDate, formatINR, patientDisplayId } from '@/lib/format';
 import { billCategoryLabel } from '@/lib/pricing';
 import { cn } from '@/lib/utils';
 import type { Bill, PaymentStatus } from '@/types/billing';
@@ -261,7 +261,11 @@ export default function BillingPage() {
                       {bill.discountStatus === 'Pending' && <span className="mt-1 block rounded-full bg-amber-100 px-2 py-0.5 font-sans text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">{t('Discount pending approval')}</span>}
                     </TableCell>
                     <TableCell className="hidden font-medium lg:table-cell">{bill.id}</TableCell>
-                    <TableCell>{bill.patientName}</TableCell>
+                    <TableCell>
+                      {bill.patientId != null
+                        ? <Link href={`/patients/${patientDisplayId(bill.patientId)}`} className="font-medium text-primary underline-offset-2 hover:underline">{bill.patientName}</Link>
+                        : bill.patientName}
+                    </TableCell>
                     <TableCell className="hidden sm:table-cell">
                       {bill.billCategory === 'Pharmacy' && <Pill className="mr-1 inline-block h-4 w-4 text-green-600" />}
                       {bill.billCategory === 'Lab' && <Microscope className="mr-1 inline-block h-4 w-4 text-purple-600" />}

@@ -57,7 +57,7 @@ export default function BillPrint() {
   const billDiscount = bill.discountAmount ?? 0;
   const saved = billDiscount; // the same amount as the Discount row, so the bill adds up
   const labelSpan = 4; // the columns before Amount, for the summary rows' labels
-  const Detail = ({ label, value }: { label: string; value?: string | null }) => (
+  const Detail = ({ label, value }: { label: string; value?: React.ReactNode }) => (
     <div><dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt><dd className="text-sm font-medium">{value || '—'}</dd></div>
   );
 
@@ -106,7 +106,9 @@ export default function BillPrint() {
         </header>
 
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          <Detail label="Patient" value={bill.patientName} />
+          <Detail label="Patient" value={bill.patientId != null
+            ? <Link href={`/patients/${patientDisplayId(bill.patientId)}`} className="text-primary underline-offset-2 hover:underline print:text-inherit print:no-underline">{bill.patientName}</Link>
+            : bill.patientName} />
           <Detail label="Patient ID" value={bill.patientId != null ? patientDisplayId(bill.patientId) : '—'} />
           <Detail label="Bill date" value={formatDate(bill.billDate)} />
           {paid && <Detail label="Paid on" value={formatDate(bill.paymentDate)} />}

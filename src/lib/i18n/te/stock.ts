@@ -765,4 +765,9 @@ export const STOCK: Record<string, string> = {
   'For someone who is not a patient of the hospital, for example with a prescription from another doctor. The next step shows stock, batches and prices.': 'ఆసుపత్రి రోగి కాని వారికి, ఉదాహరణకు వేరే డాక్టర్ ప్రిస్క్రిప్షన్‌తో. తర్వాతి దశలో స్టాక్, బ్యాచ్‌లు, ధరలు కనిపిస్తాయి.',
   'Prescribed by {name}': '{name} రాసారు',
   'Medicines sent to the pharmacy from patient pages and quick visits, and walk-in sales. Dispensing makes the pharmacy bill and takes the medicines out of stock.': 'రోగి పేజీలు, త్వరిత సందర్శనల నుండి ఫార్మసీకి పంపిన మందులు, వాక్-ఇన్ అమ్మకాలు. ఇవ్వడం వల్ల ఫార్మసీ బిల్లు తయారై మందులు స్టాక్ నుండి తీసివేయబడతాయి.',
+  'This patient is already registered': 'ఈ రోగి ఇప్పటికే నమోదై ఉన్నారు',
+  'Open their profile instead of registering again.': 'మళ్లీ నమోదు చేయకుండా, వారి ప్రొఫైల్‌ను తెరవండి.',
+  'Already registered with this mobile number': 'ఈ మొబైల్ నంబర్‌తో ఇప్పటికే నమోదైన వారు',
+  'If this is the same person, open their profile. For someone else (a family member), carry on and enter their ID number.': 'ఇదే వ్యక్తి అయితే, వారి ప్రొఫైల్‌ను తెరవండి. వేరే వ్యక్తి అయితే (కుటుంబ సభ్యులు), కొనసాగించి వారి ID నంబర్ నమోదు చేయండి.',
+  'has this mobile number and ID number. Open their profile instead of registering again.': 'ఈ మొబైల్ నంబర్ మరియు ID నంబర్ కలిగి ఉన్నారు. మళ్లీ నమోదు చేయకుండా, వారి ప్రొఫైల్‌ను తెరవండి.',
 };

@@ -39,7 +39,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/financial-dashboard', label: 'Financial Dashboard', icon: AreaChart, section: 'Money', page: 'financialDashboard', module: 'financialDashboard' },
 
   { href: '/inventory', label: 'Inventory', icon: Boxes, section: 'Pharmacy & Stock', page: 'inventory', module: 'inventory', duties: ['dispense'] },
-  { href: '/pharmacy-orders', label: 'Pharmacy Orders', icon: ClipboardList, section: 'Pharmacy & Stock', page: 'pharmacyOrders', module: 'pharmacyOrders', duties: ['sendToPharmacy', 'dispense', 'collectPharmacy'] },
+  { href: '/pharmacy-orders', label: 'Pharmacy Orders', icon: ClipboardList, section: 'Pharmacy & Stock', page: 'pharmacyOrders', module: 'pharmacyOrders', duties: ['dispense', 'collectPharmacy'] },
   { href: '/vendor-bills', label: 'Vendor Bills', icon: PackagePlus, section: 'Pharmacy & Stock', page: 'vendorBills', module: 'vendorBills' },
   { href: '/returns', label: 'Returns', icon: Undo2, section: 'Pharmacy & Stock', page: 'returns', module: 'returns' },
   { href: '/pharmacy-report', label: 'Pharmacy Report', icon: FileSpreadsheet, section: 'Pharmacy & Stock', page: 'pharmacyReport', module: 'pharmacyOrders' },

@@ -26,7 +26,7 @@ export function DateField({ id, value, onChange, required, disabled, defaultMont
         <Datepicker selected={selected} defaultMonth={defaultMonth}
           disabled={max ? date => date > max || date < new Date('1900-01-01') : undefined}
           onDateChange={date => { if (date) onChange(format(date, DMY)); }}
-          triggerClassName="rounded-l-none border-l-0 w-auto p-2.5" />
+          iconOnly triggerClassName="rounded-l-none border-l-0 w-auto shrink-0 p-2.5" />
       )}
     </div>
   );

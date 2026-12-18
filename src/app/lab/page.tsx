@@ -30,7 +30,7 @@ export default function LabPage() {
   const { toast } = useToast();
   const currentUser = useStaff();
   const isTechnician = currentUser.role === 'Lab Technician';
-  const { canProcessLab, canCollect } = useWorkflow(); // taking requests and recording results
+  const { canProcessLab, canCollect, canSeeBills } = useWorkflow(); // taking requests and recording results
   const canBill = canCollect('Treatment'); // payment is taken by Billing & Payments
 
   const [open, setOpen] = useState<TestRequest[] | null>(null);
@@ -157,7 +157,7 @@ export default function LabPage() {
                       )}
                       {view === 'done' && request.bill && (
                         <p className={cn('text-xs font-medium', request.bill.status === 'Paid' ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400')}>
-                          <span className="font-mono">{request.bill.code ?? request.bill.id}</span> · {formatINR(request.bill.amount)} · {t(request.bill.status)}
+                          <span className="font-mono">{request.bill.code ?? request.bill.id}</span>{canSeeBills ? ` · ${formatINR(request.bill.amount)}` : ''} · {t(request.bill.status)}
                         </p>
                       )}
                     </div>

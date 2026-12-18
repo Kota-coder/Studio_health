@@ -24,7 +24,7 @@ import { useT } from '@/components/language-provider';
 import { useStaff } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { isAadhaarCard, maskAadhaarNumber } from '@/lib/aadhaar';
-import { patients as patientsRepo, quickVisits as quickVisitsRepo, referringDoctors as referringDoctorsRepo, type PatientFields } from '@/lib/data';
+import { patients as patientsRepo, quickVisits as quickVisitsRepo, referringDoctors as referringDoctorsRepo, type PatientFields, type PatientMatch } from '@/lib/data';
 import { formatDate, patientDisplayId } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
 import { cn } from '@/lib/utils';
@@ -92,6 +92,8 @@ export default function RegisterPatientPage() {
   const editingId = editParam ? parseInt(editParam, 10) : null;
 
   const [form, setForm] = useState<FormFields>(EMPTY_FORM);
+  // Who is already registered with this mobile number (and ID number): one person is registered once.
+  const [known, setKnown] = useState<{ exact: PatientMatch | null; samePhone: PatientMatch[] }>({ exact: null, samePhone: [] });
   const [idCardImages, setIdCardImages] = useState<string[]>([]);
   const [patientPhotos, setPatientPhotos] = useState<string[]>([]);
   const [consentGiven, setConsentGiven] = useState(false);
@@ -252,9 +254,24 @@ export default function RegisterPatientPage() {
     ...(insuranceScheme !== 'None' ? { insuranceDocuments: await uploadNewImages(insuranceDocuments, `patients/${patientId}/insurance`) } : {}),
   });
 
+  useEffect(() => {
+    if (!isValidMobileNumber(form.mobileNumber)) { setKnown({ exact: null, samePhone: [] }); return; }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      patientsRepo.findByPersonKey({ mobileNumber: form.mobileNumber, idCardType: form.idCardType, idNumber: form.idNumber }, editingId ?? undefined)
+        .then(found => { if (!cancelled) setKnown(found); })
+        .catch(() => { if (!cancelled) setKnown({ exact: null, samePhone: [] }); });
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [form.mobileNumber, form.idCardType, form.idNumber, editingId]);
+
   const savePatient = async () => {
     const patientData = validate();
     if (!patientData) return;
+    if (known.exact) {
+      toast({ title: t('This patient is already registered'), description: `${known.exact.firstName} ${known.exact.lastName} (ID ${patientDisplayId(known.exact.id)}). ${t('Open their profile instead of registering again.')}`, variant: 'destructive' });
+      return;
+    }
     const name = `${patientData.firstName} ${patientData.lastName}`;
     const hasAdmission = !!(reasonForVisit && admissionCondition);
     const insured = insuranceScheme !== 'None';
@@ -434,6 +451,20 @@ export default function RegisterPatientPage() {
           </div>
 
           {mobileField('mobileNumber', 'Mobile Number')}
+          {!known.exact && known.samePhone.length > 0 && (
+            <div className="rounded-md border bg-muted/50 p-3 text-sm" role="status">
+              <p className="font-medium">{t('Already registered with this mobile number')}</p>
+              <ul className="mt-1 space-y-1">
+                {known.samePhone.map(x => (
+                  <li key={x.id}>
+                    <Link href={`/patients/${patientDisplayId(x.id)}`} className="text-primary underline-offset-2 hover:underline">{x.firstName} {x.lastName} · ID {patientDisplayId(x.id)}</Link>
+                    {x.dateOfBirth ? <span className="text-muted-foreground"> · {x.dateOfBirth}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-muted-foreground">{t('If this is the same person, open their profile. For someone else (a family member), carry on and enter their ID number.')}</p>
+            </div>
+          )}
 
           <div>
             <Label htmlFor="emailAddress">Email Address</Label>
@@ -454,6 +485,17 @@ export default function RegisterPatientPage() {
               aria-invalid={!!fieldErrors.idNumber} className={cn(fieldErrors.idNumber && 'border-destructive')} />
             {aadhaar && <p className="mt-1 text-xs text-muted-foreground">Saved masked as XXXX XXXX 1234.</p>}
             {errorText('idNumber')}
+            {known.exact && (
+              <div className="mt-2 rounded-md border border-destructive bg-destructive/10 p-3 text-sm" role="alert">
+                <p className="font-semibold text-destructive">{t('This patient is already registered')}</p>
+                <p className="mt-1">
+                  <Link href={`/patients/${patientDisplayId(known.exact.id)}`} className="font-medium text-primary underline-offset-2 hover:underline">
+                    {known.exact.firstName} {known.exact.lastName} · ID {patientDisplayId(known.exact.id)}
+                  </Link>
+                  {' '}{t('has this mobile number and ID number. Open their profile instead of registering again.')}
+                </p>
+              </div>
+            )}
           </div>
 
           <div>
