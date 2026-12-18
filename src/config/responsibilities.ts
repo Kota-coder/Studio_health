@@ -52,7 +52,7 @@ export const DEFAULT_RESPONSIBILITIES: Record<Duty, StaffRole[]> = {
   performTests: ['Lab Technician'],
   dispense: ['Pharmacist'],
   collectPharmacy: ['Pharmacist'],
-  collectPayments: ['Admin', 'Receptionist', 'Accounts'],
+  collectPayments: ['Receptionist', 'Accounts'],
 };
 
 export const rolesFor = (duty: Duty, config?: Responsibilities | null): StaffRole[] => config?.[duty] ?? DEFAULT_RESPONSIBILITIES[duty];

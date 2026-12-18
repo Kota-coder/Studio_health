@@ -33,10 +33,10 @@ export function useWorkflow() {
       can,
       canOpenPage: (page: PageKey) => mayOpenPage(page, role, pageAccess),
       canSeeBills: billingOn && seesBills,
-      // A nurse also sees the bills (read only) of the patients assigned to her, and nothing else financial.
+      // A doctor or nurse also sees the bills (read only) of the patients on her or his care team, and nothing else financial.
       canSeeBillsOf: (patient: Pick<Patient, 'attendingDoctorId' | 'attendingNurseId' | 'assignedStaffIds'>) =>
-        billingOn && (seesBills || (role === 'Nurse' && isAssignedTo(patient, staffId))),
-      mayLoadPatientBills: billingOn && (seesBills || role === 'Nurse'),
+        billingOn && (seesBills || ((role === 'Nurse' || role === 'Doctor') && isAssignedTo(patient, staffId))),
+      mayLoadPatientBills: billingOn && (seesBills || role === 'Nurse' || role === 'Doctor'),
       labOn,
       pharmacyOn,
       canRequest: can('requestTests'),

@@ -43,7 +43,9 @@ export function CareTeamCard({ patient, staff, bills, referringDoctor, onSaved }
   // Parts the hospital uses (Hospital Profile → Menus).
   const showTeam = isOn('departments');
   const { canSeeBills } = useWorkflow(); // fees are money: not shown to staff who may not see bills (nurses)
-  const showDoctorFee = isOn('doctorFees') && canSeeBills;
+  // The fee is the attending doctor's own money: shown to that doctor (read only) as well as to those who see bills.
+  const isAttendingDoctor = currentUser.role === 'Doctor' && patient.attendingDoctorId === currentUser.id;
+  const showDoctorFee = isOn('doctorFees') && (canSeeBills || isAttendingDoctor);
   const showReferral = isOn('referralFees') && canSeeBills && !!patient.referredDoctorId;
   const percentAllowed = isOn('billing'); // a % of what was billed
   const [departments, setDepartments] = useState<Department[]>([]);

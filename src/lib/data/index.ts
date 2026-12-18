@@ -878,7 +878,7 @@ export const patients = invalidatesOnWrite({
   },
   // Who is already registered with this mobile number and ID number (one person is one such pair).
   // `exact` is the person with both; `samePhone` are the others on that mobile number (often family).
-  async findByPersonKey(p: { mobileNumber: string; idCardType?: string; idNumber: string }, excludeId?: number): Promise<{ exact: PatientMatch | null; samePhone: PatientMatch[] }> {
+  async findByPersonKey(p: { mobileNumber: string; idCardType?: string; idNumber: string; firstName?: string; lastName?: string }, excludeId?: number): Promise<{ exact: PatientMatch | null; samePhone: Array<PatientMatch & { nameMatch: boolean }> }> {
     const digits = p.mobileNumber.replace(/\D/g, '').slice(-10);
     if (digits.length < 10) return { exact: null, samePhone: [] };
     const cols = 'id, first_name, last_name, date_of_birth, mobile_number, gender, id_number';
@@ -889,7 +889,11 @@ export const patients = invalidatesOnWrite({
       .filter(x => x.id !== excludeId && (x.mobileNumber ?? '').replace(/\D/g, '').slice(-10) === digits);
     const toMatch = (x: Patient): PatientMatch => ({ id: x.id, firstName: x.firstName, lastName: x.lastName, dateOfBirth: x.dateOfBirth, mobileNumber: x.mobileNumber, gender: x.gender, reason: 'mobile' });
     const exact = typed ? people.find(x => norm(x.idNumber) === typed) : undefined;
-    return { exact: exact ? toMatch(exact) : null, samePhone: people.filter(x => x !== exact).map(toMatch) };
+    const same = (a?: string, b?: string) => !!a?.trim() && a.trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    return {
+      exact: exact ? toMatch(exact) : null,
+      samePhone: people.filter(x => x !== exact).map(x => ({ ...toMatch(x), nameMatch: same(p.firstName, x.firstName) && same(p.lastName, x.lastName) })),
+    };
   },
   // Patients discharged before that, optionally only those whose name matches.
   async listOlderDischarged(nameSearch?: string): Promise<Patient[]> {

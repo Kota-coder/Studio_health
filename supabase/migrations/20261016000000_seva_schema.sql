@@ -92,7 +92,7 @@ begin
       when 'performTests' then array['Lab Technician']
       when 'dispense' then array['Pharmacist']
       when 'collectPharmacy' then array['Pharmacist']
-      when 'collectPayments' then array['Admin', 'Receptionist', 'Accounts']
+      when 'collectPayments' then array['Receptionist', 'Accounts']
       else array[]::text[]
     end;
   end if;
@@ -119,13 +119,14 @@ begin
   from public.hospital_profile where id = 1 and page_access ? page;
   if roles is null then
     roles := case page
-      when 'billing' then array['Admin', 'Doctor', 'Receptionist', 'Accounts', 'Pharmacist']
-      when 'payments' then array['Admin', 'Doctor', 'Accounts']
-      when 'financialDashboard' then array['Admin', 'Doctor', 'Accounts']
+      when 'billing' then array['Receptionist', 'Accounts']
+      when 'payments' then array['Accounts']
+      when 'financialDashboard' then array['Accounts']
       when 'inventory' then array['Admin', 'Doctor', 'Accounts', 'Pharmacist']
-      when 'vendorBills' then array['Admin', 'Accounts', 'Pharmacist']
-      when 'pharmacyReport' then array['Admin', 'Accounts', 'Pharmacist']
-      when 'returns' then array['Admin', 'Accounts', 'Pharmacist']
+      when 'vendorBills' then array['Accounts', 'Pharmacist']
+      when 'insuranceClaims' then array['Receptionist', 'Accounts']
+      when 'pharmacyReport' then array['Accounts', 'Pharmacist']
+      when 'returns' then array['Accounts', 'Pharmacist']
       else array[]::text[]
     end;
   end if;
@@ -138,14 +139,32 @@ language sql stable security definer set search_path = public as $$
   select public.has_role(array['Super Admin']) or public.has_role(public.roles_for_page(page))
 $$;
 
--- Who may read and change bills: the roles allowed on the Billing page, and whoever the
--- hospital makes responsible for the work that creates or settles bills (laboratory,
--- pharmacy, billing & payments).
+-- Who may read and change bills. Money is for the Super Admin and Accounts; the others see only
+-- what their own work needs:
+--  * all bills: the roles allowed on the Billing page, and whoever the hospital makes responsible
+--    for taking payment for bills (Receptionist, Accounts by default);
+--  * pharmacy bills only: whoever dispenses or takes payment for pharmacy bills (Pharmacist);
+--  * lab and radiology bills only: whoever carries out tests (Lab Technician);
+--  * doctors and nurses read (never change) the bills of the patients on their care team.
+create or replace function public.can_see_all_bills() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.page_allowed('billing') or public.responsible('collectPayments')
+$$;
+-- Some bills (the Billing screen shows what the database lets through).
 create or replace function public.can_see_bills() returns boolean
 language sql stable security definer set search_path = public as $$
-  select public.page_allowed('billing')
-         or public.responsible('performTests') or public.responsible('dispense')
-         or public.responsible('collectPayments') or public.responsible('collectPharmacy')
+  select public.can_see_all_bills() or public.responsible('performTests')
+         or public.responsible('dispense') or public.responsible('collectPharmacy')
+$$;
+-- One bill, by its type, category and patient.
+create or replace function public.can_see_bill(p_type text, p_category text, p_patient bigint) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  return public.can_see_all_bills()
+    or ((public.responsible('dispense') or public.responsible('collectPharmacy'))
+        and (p_category = 'Pharmacy' or (p_category is null and p_type = 'Pharmacy')))
+    or (public.responsible('performTests') and p_category in ('Lab', 'Radiology'));
+end
 $$;
 
 -- Whether the signed-in staff member is on this patient's care team (attending doctor or nurse,
@@ -1033,7 +1052,7 @@ begin
           or new.referral_fee_basis is distinct from old.referral_fee_basis
           or new.referral_fee_status is distinct from old.referral_fee_status
           or new.referral_fee_payment_id is distinct from old.referral_fee_payment_id)
-     and not public.has_role(array['Super Admin', 'Admin', 'Accounts']) then
+     and not public.has_role(array['Super Admin', 'Accounts']) then
     raise exception 'Only Super Admin, Admin or Accounts staff can change doctor or referral fees.';
   end if;
   return new;
@@ -1050,7 +1069,7 @@ begin
      and (new.doctor_fee is not null or new.doctor_fee_status = 'Paid' or new.doctor_fee_payment_id is not null
           or new.referral_fee is not null or new.referral_fee_basis is not null
           or new.referral_fee_status = 'Paid' or new.referral_fee_payment_id is not null)
-     and not public.has_role(array['Super Admin', 'Admin', 'Accounts']) then
+     and not public.has_role(array['Super Admin', 'Accounts']) then
     raise exception 'Only Super Admin, Admin or Accounts staff can set doctor or referral fees.';
   end if;
   return new;
@@ -2191,7 +2210,7 @@ begin
   end if;
 
   -- Billing (every role that opens Billing).
-  if public.can_see_bills() and public.module_on('billing') then
+  if public.can_see_all_bills() and public.module_on('billing') then
     result := result || (select jsonb_build_object('billing', jsonb_build_object(
       'todayCount', count(*) filter (where billed_on = today and payment_status <> 'Cancelled'),
       'todayAmount', coalesce(sum(total_amount) filter (where billed_on = today and payment_status <> 'Cancelled'), 0),
@@ -2212,7 +2231,7 @@ begin
   end if;
 
   -- Fees the hospital owes (the roles that settle them).
-  if public.has_role(array['Super Admin', 'Admin', 'Accounts']) and public.page_allowed('payments') and public.module_on('payments') then
+  if public.has_role(array['Super Admin', 'Accounts']) and public.page_allowed('payments') and public.module_on('payments') then
     result := result || (select jsonb_build_object('feesOwed', jsonb_build_object(
       'doctorAmount', coalesce(sum(doctor_fee) filter (where doctor_fee_status = 'Pending' and attending_doctor_id is not null), 0),
       'doctorCases', count(*) filter (where doctor_fee is not null and doctor_fee_status = 'Pending' and attending_doctor_id is not null),
@@ -2315,12 +2334,12 @@ begin
 end
 $$;
 
--- Salaries, for the roles that open Staff Management (PAGE_ROLES.staff).
+-- Salaries: the Super Admin and Accounts only.
 create or replace function public.staff_salaries()
 returns table (id bigint, salary numeric)
 language sql stable security definer set search_path = public as $$
   select s.id, s.salary from public.staff s
-  where public.has_role(array['Super Admin', 'Admin', 'Doctor'])
+  where public.has_role(array['Super Admin', 'Accounts'])
 $$;
 
 revoke all on function public.clock_in(text) from public;
@@ -2345,6 +2364,10 @@ revoke all on function public.page_allowed(text) from public;
 grant execute on function public.page_allowed(text) to authenticated;
 revoke all on function public.can_see_bills() from public;
 grant execute on function public.can_see_bills() to authenticated;
+revoke all on function public.can_see_all_bills() from public;
+grant execute on function public.can_see_all_bills() to authenticated;
+revoke all on function public.can_see_bill(text, text, bigint) from public;
+grant execute on function public.can_see_bill(text, text, bigint) to authenticated;
 revoke all on function public.responsible(text) from public;
 grant execute on function public.responsible(text) to authenticated;
 revoke all on function public.lab_technicians() from public;
@@ -2427,12 +2450,14 @@ drop policy if exists bills_delete on public.bills;
 -- Bills and payments are visible only to the roles the hospital allows on those pages
 -- (Hospital Profile → Who can see what; can_see_bills() and page_allowed()).
 create policy bills_select on public.bills for select to authenticated
-  using ((select public.can_see_bills()) or ((select public.has_role(array['Nurse'])) and (select public.is_my_patient(patient_id))));
-create policy bills_insert on public.bills for insert to authenticated with check ((select public.can_see_bills()));
+  using (public.can_see_bill(bill_type, bill_category, patient_id)
+         or ((select public.has_role(array['Doctor', 'Nurse'])) and (select public.is_my_patient(patient_id))));
+create policy bills_insert on public.bills for insert to authenticated
+  with check (public.can_see_bill(bill_type, bill_category, patient_id));
 create policy bills_update on public.bills for update to authenticated
-  using ((select public.can_see_bills())) with check ((select public.can_see_bills()));
+  using (public.can_see_bill(bill_type, bill_category, patient_id)) with check (public.can_see_bill(bill_type, bill_category, patient_id));
 create policy bills_delete on public.bills for delete to authenticated
-  using ((select public.has_role(array['Super Admin'])) or ((select public.can_see_bills()) and payment_status = 'Unpaid'));
+  using ((select public.has_role(array['Super Admin'])) or (public.can_see_bill(bill_type, bill_category, patient_id) and payment_status = 'Unpaid'));
 
 -- Payments (expenses, salaries, fees): the roles that can open the Payments screen
 -- (PAGE_ROLES.payments in src/config/permissions.ts).
@@ -2522,7 +2547,7 @@ create policy audit_log_insert on public.audit_log for insert to authenticated
 -- Online payment records: staff can see them; only the server writes them (no write policies).
 drop policy if exists payment_transactions_select on public.payment_transactions;
 create policy payment_transactions_select on public.payment_transactions for select to authenticated
-  using ((select public.can_see_bills()));
+  using ((select public.can_see_all_bills()));
 
 -- Inventory: everyone reads stock; the roles that run the pharmacy and stores add entries
 -- (PAGE_ROLES.inventory in src/config/permissions.ts). Bill and payment rows are written by
@@ -2857,13 +2882,13 @@ drop policy if exists insurance_claims_insert on public.insurance_claims;
 drop policy if exists insurance_claims_update on public.insurance_claims;
 drop policy if exists insurance_claims_delete on public.insurance_claims;
 create policy insurance_claims_select on public.insurance_claims for select to authenticated
-  using ((select public.can_see_bills()));
+  using ((select public.page_allowed('insuranceClaims')));
 create policy insurance_claims_insert on public.insurance_claims for insert to authenticated
-  with check ((select public.can_see_bills()));
+  with check ((select public.page_allowed('insuranceClaims')));
 create policy insurance_claims_update on public.insurance_claims for update to authenticated
-  using ((select public.can_see_bills())) with check ((select public.can_see_bills()));
+  using ((select public.page_allowed('insuranceClaims'))) with check ((select public.page_allowed('insuranceClaims')));
 create policy insurance_claims_delete on public.insurance_claims for delete to authenticated
-  using ((select public.has_role(array['Super Admin', 'Admin'])));
+  using ((select public.has_role(array['Super Admin', 'Accounts'])));
 
 -- -----------------------------------------------------------------------------
 -- Vitals to record on a quick visit, set up by the Admin: "the vitals of the hour"

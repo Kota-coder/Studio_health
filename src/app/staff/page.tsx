@@ -11,7 +11,8 @@ import { CsvImport } from '@/components/csv-import';
 import { parseDMY } from '@/components/date-field';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
-import { ALL_ROLES } from '@/config/permissions';
+import { ALL_ROLES, SALARY_ROLES } from '@/config/permissions';
+import { useStaff } from '@/context/AuthContext';
 import { staff as staffRepo } from '@/lib/data';
 import { formatDate, formatINR, toDMY } from '@/lib/format';
 import type { StaffMember, StaffRole } from '@/types/staff';
@@ -21,6 +22,7 @@ const isEmail = (text: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text);
 // Everyone with a login. Access is checked by PageGuard (src/config/navigation.ts).
 export default function StaffPage() {
   const t = useT();
+  const showSalary = SALARY_ROLES.includes(useStaff().role); // salaries: Super Admin and Accounts only
   const { toast } = useToast();
   const [staffMembers, setStaffMembers] = useState<StaffMember[] | null>(null);
 
@@ -88,7 +90,7 @@ export default function StaffPage() {
                   <TableHead className="hidden md:table-cell">{t('Phone')}</TableHead>
                   <TableHead>{t('Role')}</TableHead>
                   <TableHead className="hidden lg:table-cell">{t('Hire Date')}</TableHead>
-                  <TableHead className="hidden lg:table-cell text-right">{t('Salary')}</TableHead>
+                  {showSalary && <TableHead className="hidden lg:table-cell text-right">{t('Salary')}</TableHead>}
                   <TableHead className="text-right">{t('Actions')}</TableHead>
                 </TableRow>
               </TableHeader>
@@ -100,7 +102,7 @@ export default function StaffPage() {
                     <TableCell className="hidden md:table-cell">{member.phoneNumber}</TableCell>
                     <TableCell>{t(member.role)}</TableCell>
                     <TableCell className="hidden lg:table-cell">{formatDate(member.hireDate, 'dd/MM/yyyy')}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-right">{member.salary == null ? '—' : formatINR(member.salary)}</TableCell>
+                    {showSalary && <TableCell className="hidden lg:table-cell text-right">{member.salary == null ? '—' : formatINR(member.salary)}</TableCell>}
                     <TableCell className="text-right">
                       <Button variant="outline" size="sm" asChild aria-label={t('Edit {name}', { name: member.name })}>
                         <Link href={`/staff/form?id=${member.id}`}><Edit3 className="h-4 w-4" /></Link>
