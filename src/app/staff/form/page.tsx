@@ -13,7 +13,7 @@ import { DateField, parseDMY } from '@/components/date-field';
 import { useT } from '@/components/language-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useStaff } from '@/context/AuthContext';
-import { ALL_ROLES } from '@/config/permissions';
+import { ALL_ROLES, SALARY_ROLES } from '@/config/permissions';
 import { staff as staffRepo } from '@/lib/data';
 import { parseStoredDate, toDMY } from '@/lib/format';
 import type { StaffMember, StaffRole } from '@/types/staff';
@@ -146,10 +146,12 @@ export default function StaffFormPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div>
-              <Label htmlFor="salary">Salary (₹) (Optional)</Label>
-              <Input id="salary" type="number" value={salary} onChange={e => setSalary(e.target.value)} placeholder="e.g., 50000" min="0" step="any" />
-            </div>
+            {SALARY_ROLES.includes(currentUser.role) && (
+              <div>
+                <Label htmlFor="salary">Salary (₹) (Optional)</Label>
+                <Input id="salary" type="number" value={salary} onChange={e => setSalary(e.target.value)} placeholder="e.g., 50000" min="0" step="any" />
+              </div>
+            )}
           </div>
           <div>
             <Label htmlFor="hireDate">Hire Date *</Label>

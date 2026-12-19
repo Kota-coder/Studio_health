@@ -14,6 +14,7 @@ import { FEE_ROLES } from '@/config/permissions';
 import { useStaff } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { useFeatures } from '@/hooks/use-features';
+import { useWorkflow } from '@/hooks/use-workflow';
 import { departments as departmentsRepo, patients as patientsRepo } from '@/lib/data';
 import { formatINR } from '@/lib/format';
 import { billedProcedures, referralLines, referralTotal, type BilledProcedure } from '@/lib/referralFee';
@@ -41,8 +42,11 @@ export function CareTeamCard({ patient, staff, bills, referringDoctor, onSaved }
   const { isOn } = useFeatures();
   // Parts the hospital uses (Hospital Profile → Menus).
   const showTeam = isOn('departments');
-  const showDoctorFee = isOn('doctorFees');
-  const showReferral = isOn('referralFees') && !!patient.referredDoctorId;
+  const { canSeeBills } = useWorkflow(); // fees are money: not shown to staff who may not see bills (nurses)
+  // The fee is the attending doctor's own money: shown to that doctor (read only) as well as to those who see bills.
+  const isAttendingDoctor = currentUser.role === 'Doctor' && patient.attendingDoctorId === currentUser.id;
+  const showDoctorFee = isOn('doctorFees') && (canSeeBills || isAttendingDoctor);
+  const showReferral = isOn('referralFees') && canSeeBills && !!patient.referredDoctorId;
   const percentAllowed = isOn('billing'); // a % of what was billed
   const [departments, setDepartments] = useState<Department[]>([]);
   const [members, setMembers] = useState<DepartmentMembers>({});

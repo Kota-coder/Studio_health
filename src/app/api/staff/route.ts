@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { ALL_ROLES } from '@/config/permissions';
+import { ALL_ROLES, SALARY_ROLES } from '@/config/permissions';
 import { getAdminSupabase, getCurrentStaff } from '@/lib/supabase/server';
 import type { StaffMember, StaffRole } from '@/types/staff';
 
@@ -69,6 +69,7 @@ export async function POST(request: NextRequest) {
     const problem = validate(input, caller.role);
     if (problem) { failures.push(problem); continue; }
     const row = toStaffRow(input);
+    if (!SALARY_ROLES.includes(caller.role as StaffRole)) row.salary = null; // salaries are for the Super Admin and Accounts
 
     const { data: existing } = await admin.from('staff').select('id').eq('email', row.email).maybeSingle();
     if (existing) { failures.push(`A staff member with email ${row.email} already exists.`); continue; }
@@ -116,7 +117,9 @@ export async function PATCH(request: NextRequest) {
     if (authError) return NextResponse.json({ error: `Could not change login email: ${authError.message}` }, { status: 400 });
   }
 
-  const { error: updateError } = await admin.from('staff').update(row).eq('id', body.id);
+  // Anyone else leaves the salary as it is.
+  const { salary: _salary, ...rowWithoutSalary } = row;
+  const { error: updateError } = await admin.from('staff').update(SALARY_ROLES.includes(caller.role as StaffRole) ? row : rowWithoutSalary).eq('id', body.id);
   if (updateError) return NextResponse.json({ error: updateError.message }, { status: 400 });
   await audit(body.id, 'Staff Updated', `Details updated for ${row.name} (${row.role}).`, caller);
   return NextResponse.json({ ok: true });

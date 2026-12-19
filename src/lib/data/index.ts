@@ -2,6 +2,7 @@
 // Rows use snake_case columns that mirror the camelCase fields in src/types; nested
 // values (bill items, template field data, ...) are jsonb and keep their camelCase keys.
 
+import { isAadhaarCard, maskAadhaarNumber } from '@/lib/aadhaar';
 import { getSupabase } from '@/lib/supabase/client';
 import { MINUTE, cached, invalidate } from './cache';
 import type { AuditLogEntry, CareNote, Patient, TestEntry } from '@/types/patient';
@@ -69,6 +70,7 @@ function checkDeleted(result: { data: unknown; error: { message: string } | null
 
 // Plain words for the "already exists" errors the database raises (see the unique indexes in the schema).
 const DUPLICATE_MESSAGES: Array<[RegExp, string]> = [
+  [/patients_person_idx/, 'This patient is already registered (same mobile number and ID number). Open their profile instead.'],
   [/vendors_name_idx/, 'A vendor with this name already exists.'],
   [/vital_types_name_idx/, 'A vital with this name already exists.'],
   [/vital_templates_name_idx/, 'A vitals template with this name already exists.'],
@@ -873,6 +875,25 @@ export const patients = invalidatesOnWrite({
       for (const r of rows as Row[]) { const x = fromRow<Patient>(r); if (!found.has(x.id)) found.set(x.id, { ...x, reason: 'name' }); }
     }
     return [...found.values()];
+  },
+  // Who is already registered with this mobile number and ID number (one person is one such pair).
+  // `exact` is the person with both; `samePhone` are the others on that mobile number (often family).
+  async findByPersonKey(p: { mobileNumber: string; idCardType?: string; idNumber: string; firstName?: string; lastName?: string }, excludeId?: number): Promise<{ exact: PatientMatch | null; samePhone: Array<PatientMatch & { nameMatch: boolean }> }> {
+    const digits = p.mobileNumber.replace(/\D/g, '').slice(-10);
+    if (digits.length < 10) return { exact: null, samePhone: [] };
+    const cols = 'id, first_name, last_name, date_of_birth, mobile_number, gender, id_number';
+    const rows = check(await db().from('patients').select(cols).ilike('mobile_number', `%${digits}`).limit(20));
+    const norm = (v?: string) => (v ?? '').toLowerCase().replace(/\s/g, '');
+    const typed = norm(isAadhaarCard(p.idCardType) ? maskAadhaarNumber(p.idNumber) : p.idNumber);
+    const people = (rows as Row[]).map(r => fromRow<Patient>(r))
+      .filter(x => x.id !== excludeId && (x.mobileNumber ?? '').replace(/\D/g, '').slice(-10) === digits);
+    const toMatch = (x: Patient): PatientMatch => ({ id: x.id, firstName: x.firstName, lastName: x.lastName, dateOfBirth: x.dateOfBirth, mobileNumber: x.mobileNumber, gender: x.gender, reason: 'mobile' });
+    const exact = typed ? people.find(x => norm(x.idNumber) === typed) : undefined;
+    const same = (a?: string, b?: string) => !!a?.trim() && a.trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    return {
+      exact: exact ? toMatch(exact) : null,
+      samePhone: people.filter(x => x !== exact).map(x => ({ ...toMatch(x), nameMatch: same(p.firstName, x.firstName) && same(p.lastName, x.lastName) })),
+    };
   },
   // Patients discharged before that, optionally only those whose name matches.
   async listOlderDischarged(nameSearch?: string): Promise<Patient[]> {

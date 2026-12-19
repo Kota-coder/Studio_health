@@ -1,7 +1,7 @@
 "use client";
 
 import { useFeatures } from '@/hooks/use-features';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from '@/components/app-link';
@@ -24,7 +24,8 @@ import { useT } from '@/components/language-provider';
 import { useStaff } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { isAadhaarCard, maskAadhaarNumber } from '@/lib/aadhaar';
-import { patients as patientsRepo, quickVisits as quickVisitsRepo, referringDoctors as referringDoctorsRepo, type PatientFields } from '@/lib/data';
+import { patients as patientsRepo, quickVisits as quickVisitsRepo, referringDoctors as referringDoctorsRepo, type PatientFields, type PatientMatch } from '@/lib/data';
+import { ExistingPatientDialog, type ExistingMatch } from '@/components/patient/existing-patient-dialog';
 import { formatDate, patientDisplayId } from '@/lib/format';
 import { uploadNewImages } from '@/lib/storage';
 import { cn } from '@/lib/utils';
@@ -92,6 +93,13 @@ export default function RegisterPatientPage() {
   const editingId = editParam ? parseInt(editParam, 10) : null;
 
   const [form, setForm] = useState<FormFields>(EMPTY_FORM);
+  // Who is already registered with this mobile number (and ID number): one person is registered once.
+  const [known, setKnown] = useState<{ exact: PatientMatch | null; samePhone: Array<PatientMatch & { nameMatch: boolean }> }>({ exact: null, samePhone: [] });
+  // The pop-up that says this patient exists; "different patient" answers are remembered for this form.
+  const [confirmedDifferent, setConfirmedDifferent] = useState<number[]>([]);
+  const [shownKey, setShownKey] = useState('');
+  const [askOpen, setAskOpen] = useState(false);
+  const [saveMatches, setSaveMatches] = useState<ExistingMatch[] | null>(null); // matches found by name and date of birth when saving
   const [idCardImages, setIdCardImages] = useState<string[]>([]);
   const [patientPhotos, setPatientPhotos] = useState<string[]>([]);
   const [consentGiven, setConsentGiven] = useState(false);
@@ -252,9 +260,36 @@ export default function RegisterPatientPage() {
     ...(insuranceScheme !== 'None' ? { insuranceDocuments: await uploadNewImages(insuranceDocuments, `patients/${patientId}/insurance`) } : {}),
   });
 
-  const savePatient = async () => {
+  useEffect(() => {
+    if (!isValidMobileNumber(form.mobileNumber)) { setKnown({ exact: null, samePhone: [] }); return; }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      patientsRepo.findByPersonKey({ mobileNumber: form.mobileNumber, idCardType: form.idCardType, idNumber: form.idNumber, firstName: form.firstName, lastName: form.lastName }, editingId ?? undefined)
+        .then(found => { if (!cancelled) setKnown(found); })
+        .catch(() => { if (!cancelled) setKnown({ exact: null, samePhone: [] }); });
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [form.mobileNumber, form.idCardType, form.idNumber, form.firstName, form.lastName, editingId]);
+
+  // The mobile number identifies the person first; then the ID card, or the name. Someone with the
+  // same mobile number and ID is the same person; anyone else found can be confirmed as different.
+  const pendingMatches = useMemo<ExistingMatch[]>(() => [
+    ...(known.exact ? [{ ...known.exact, basis: 'id' as const }] : []),
+    ...known.samePhone.filter(x => !confirmedDifferent.includes(x.id)).map(x => ({ ...x, basis: x.nameMatch ? 'name' as const : 'phone' as const })),
+  ], [known, confirmedDifferent]);
+  const pendingKey = pendingMatches.map(x => x.id).sort((a, b) => a - b).join(',');
+  useEffect(() => {
+    if (pendingKey && pendingKey !== shownKey) { setShownKey(pendingKey); setAskOpen(true); }
+    if (!pendingKey && shownKey) setShownKey('');
+  }, [pendingKey, shownKey]);
+
+  const savePatient = async (force = false) => {
     const patientData = validate();
     if (!patientData) return;
+    if (known.exact) {
+      toast({ title: t('This patient is already registered'), description: `${known.exact.firstName} ${known.exact.lastName} (ID ${patientDisplayId(known.exact.id)}). ${t('Open their profile instead of registering again.')}`, variant: 'destructive' });
+      return;
+    }
     const name = `${patientData.firstName} ${patientData.lastName}`;
     const hasAdmission = !!(reasonForVisit && admissionCondition);
     const insured = insuranceScheme !== 'None';
@@ -272,8 +307,9 @@ export default function RegisterPatientPage() {
     setIsSaving(true);
     try {
       // A repeat registration is the commonest data error: ask before saving a likely duplicate.
-      const similar = await patientsRepo.findPossibleDuplicates(patientData, editingId ?? undefined).catch(() => []);
-      if (similar.length > 0 && !window.confirm(`${similar.map(x => `${x.firstName} ${x.lastName} (ID ${patientDisplayId(x.id)})`).join(', ')} ${similar.length === 1 ? 'is' : 'are'} already registered with the same name and the same date of birth or mobile number.\n\nSave ${name} as a new record anyway?`)) {
+      const similar = (await patientsRepo.findPossibleDuplicates(patientData, editingId ?? undefined).catch(() => [])).filter(x => !confirmedDifferent.includes(x.id));
+      if (!force && similar.length > 0) {
+        setSaveMatches(similar.map(x => ({ id: x.id, firstName: x.firstName, lastName: x.lastName, dateOfBirth: x.dateOfBirth, mobileNumber: x.mobileNumber, gender: x.gender, reason: 'name' as const, basis: 'details' as const })));
         setIsSaving(false);
         return;
       }
@@ -454,6 +490,17 @@ export default function RegisterPatientPage() {
               aria-invalid={!!fieldErrors.idNumber} className={cn(fieldErrors.idNumber && 'border-destructive')} />
             {aadhaar && <p className="mt-1 text-xs text-muted-foreground">Saved masked as XXXX XXXX 1234.</p>}
             {errorText('idNumber')}
+            {known.exact && (
+              <div className="mt-2 rounded-md border border-destructive bg-destructive/10 p-3 text-sm" role="alert">
+                <p className="font-semibold text-destructive">{t('This patient is already registered')}</p>
+                <p className="mt-1">
+                  <Link href={`/patients/${patientDisplayId(known.exact.id)}`} className="font-medium text-primary underline-offset-2 hover:underline">
+                    {known.exact.firstName} {known.exact.lastName} · ID {patientDisplayId(known.exact.id)}
+                  </Link>
+                  {' '}{t('has this mobile number and ID number. Open their profile instead of registering again.')}
+                </p>
+              </div>
+            )}
           </div>
 
           <div>
@@ -585,11 +632,20 @@ export default function RegisterPatientPage() {
           </Card>
           )}
 
-          <Button onClick={savePatient} disabled={isSaving} className="h-auto w-full whitespace-normal py-3 text-lg">
+          <Button onClick={() => savePatient()} disabled={isSaving} className="h-auto w-full whitespace-normal py-3 text-lg">
             <Save className="mr-2 h-5 w-5" /> {isSaving ? t('Saving…') : editing ? t('Update Patient Record') : t('Save Patient Record')}
           </Button>
         </CardContent>
       </Card>
+
+      {/* This patient already exists: found by mobile number, then ID card or name. */}
+      <ExistingPatientDialog open={askOpen && pendingMatches.length > 0} matches={pendingMatches}
+        onClose={() => setAskOpen(false)}
+        onDifferent={() => { setConfirmedDifferent(prev => [...prev, ...pendingMatches.map(x => x.id)]); setAskOpen(false); }} />
+      {/* Found by name and date of birth when saving. */}
+      <ExistingPatientDialog open={!!saveMatches} matches={saveMatches ?? []} differentLabel={t('Save as a new patient')}
+        onClose={() => setSaveMatches(null)}
+        onDifferent={() => { setConfirmedDifferent(prev => [...prev, ...(saveMatches ?? []).map(x => x.id)]); setSaveMatches(null); savePatient(true); }} />
     </PageBody>
   );
 }

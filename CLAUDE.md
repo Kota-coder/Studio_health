@@ -25,6 +25,7 @@ descriptions; this file holds the map, the rules and the lessons learned. Do not
 | Hard-coded flags | `src/config/features.ts` (`PATIENT_DATA_REQUESTS_ENABLED = false`) |
 | Hooks | `src/hooks/use-features.ts` (`isOn(key)`), `use-workflow.ts` (`canProcessPharmacy`, `canCollect`) |
 | Types | `src/types/*` (field names are the camelCase of the DB columns) |
+| Care-team check | `src/lib/assignment.ts` (`isAssignedTo`) and SQL `is_my_patient()` |
 | Translations (Telugu) | `src/lib/i18n/te/{ai,common,money,patients,staff-setup,stock}.ts` |
 | Offline entry | `public/sw.js`, `public/offline.html`, `src/lib/offline/{queue,refdata,sync}.ts`, `src/components/offline-queue.tsx` |
 | AI (scan, summaries) | `src/ai/{actions,messages,provider,flows}` |
@@ -41,14 +42,14 @@ returns, set-password, staff, vendor-bills, vendors, vital-types.
 
 ## 2. Features (one line each; details in the README)
 
-- **Patients:** one-page registration, patient type (inpatient / outpatient / other), care notes and templates, tests, Bed/ICU/pharmacy/lab bills.
+- **Patients:** one-page registration, patient type (inpatient / outpatient / other), care notes and templates, tests, Bed/ICU/pharmacy/lab bills. A person is registered once: unique on mobile number + ID number (`patients_person_idx`); the form looks them up as the number and ID are typed and links to the existing profile (`patients.findByPersonKey`). The patient name on a bill links to the patient page.
 - **Billing and payments:** bills, discounts with approval (`decide_discount`), payment methods, payments out (salaries, vendors, doctor and referral fees), financial dashboard.
 - **Pharmacy:** medicines with manufacturer, HSN, MRP, cost, reorder levels; pharmacy orders from care notes and quick visits; **walk-in sales** (no patient, pharmacist only; Schedule H1/X needs *Prescribed by*); purpose links to care templates; returns by patients and to vendors.
 - **Vendors and stock:** vendor categories (pharmacy / material / other); **vendor bills build the item lists** through `record_vendor_bill` (name, batch, expiry, cost; MRP optional and left blank when absent); photo of the bill kept; stock is per batch, earliest expiry first; cost of an item sold is tied to its batch; pharmacy report.
 - **Quick visits and camps:** fast visit for outpatients and camps (vitals from vital templates, ECG and tests with per-test results, notes, date of birth for age, today's team, medicines going to the pharmacy as a separate bill, optional visit fee as a `VIS-` bill); camps with locations; insights per day and per location; link a visit to an existing patient; works offline.
 - **Insurance and Aarogyasri** for admitted patients: scheme and card numbers, claims and settlement, scanned documents; a bill is paid only when the insurer has paid.
 - **Setup:** vital types and templates, medical tests, payment methods, departments, hospital profile, module switches and presets ("Clinic & camps (light)" and "Full hospital").
-- **Staff:** roles, shifts, attendance (clock in/out), duty roster, salaries; staff are created through `src/app/api/staff/route.ts` (emailed invite).
+- **Staff:** roles, shifts, attendance (clock in/out), duty roster, salaries (Super Admin and Accounts only); staff are created through `src/app/api/staff/route.ts` (emailed invite).
 - **AI Assist:** reads ID cards, prescriptions, lab reports and vendor bills from photos (needs `ANTHROPIC_API_KEY` / `GOOGLE_GENAI_API_KEY`).
 
 ## 3. Database conventions
@@ -73,8 +74,11 @@ Rules to keep:
 - `stock_movements` are **insert only** (never edited). Stock is moved by triggers (`sync_item_stock`, `sync_bill_stock`,
   `remove_batch_stock`, `update_item_from_batch`). Do not write stock numbers by hand.
 - `bills.patient_id` and `pharmacy_orders.patient_id` are **nullable** (quick-visit and walk-in bills have no patient).
-- `guard_doctor_fee` stops anyone but Admin/Accounts changing a patient's doctor-fee payment link; `guard_pharmacy_bill` guards pharmacy bills.
+- `guard_doctor_fee` stops anyone but Super Admin/Accounts changing a patient's doctor-fee payment link; `guard_pharmacy_bill` guards pharmacy bills.
 - `notify_pharmacy_events` is defined twice in the schema file; the later definition wins.
+- **Role access (keep UI and database in step):** money is for the **Super Admin and Accounts**; everyone else sees only what their own work needs. Page roles are `PAGE_ROLES` in `src/config/permissions.ts` and `roles_for_page()` in the schema; duties are `DEFAULT_RESPONSIBILITIES` and `roles_for_duty()`. Bills are decided **per bill**: `can_see_all_bills()` (Billing page roles: Receptionist, Accounts; or the `collectPayments` duty) sees all; `can_see_bill(type, category, patient)` also lets whoever dispenses / takes pharmacy payment see **Pharmacy** bills only (Pharmacist) and whoever performs tests see **Lab/Radiology** bills only (Lab Technician); `bills_select` additionally lets a **Doctor or Nurse read (never change)** the bills of patients on their care team (`is_my_patient()`, shown read-only via `canSeeBillsOf(patient)`). Payments, Financial Dashboard: Accounts. Vendor bills, Returns, Pharmacy Report: Accounts + Pharmacist. Insurance Claims: Receptionist + Accounts (`page_allowed('insuranceClaims')`). Salaries (`staff_salaries()`, `SALARY_ROLES`): Super Admin + Accounts; the staff API leaves salaries alone for anyone else. Doctor-fee links (`guard_doctor_fee`, `FEE_ROLES`): Super Admin + Accounts; the attending doctor sees their own fee read-only. Admin has no money pages by default (the Super Admin can grant a page under Hospital Profile → Who can see what; that overrides these defaults). Money in the UI (bill amounts, test prices, fees, dispensed amounts) is hidden when `useWorkflow().canSeeBills` is false. Nurses and doctors can open every patient clinically. The Pharmacy Orders menu item opens only for pharmacy duties (`dispense`, `collectPharmacy`), not `sendToPharmacy`.
+- **Existing patients:** the mobile number identifies the person first, then the ID card or the name. `patients.findByPersonKey` runs as the number, ID and name are typed; `ExistingPatientDialog` (`src/components/patient/existing-patient-dialog.tsx`) says the patient exists and offers *Open and update* (`/patients/new?editPatientId=`) or, unless mobile + ID match, *This is a different patient*. The database unique key `patients_person_idx` (mobile + ID) is the backstop. Saving also checks name + date of birth with the same dialog.
+- Known limit: `patients.doctor_fee` / `referral_fee` and the medicine/test price lists are readable by any active staff at the database level (the UI hides them); a column-level split would need a view.
 - Write a Telugu string for every new visible label (append to `te/stock.ts`); **check for duplicate keys across all files in `te/` first**.
 - Add a module key in `src/config/modules.ts` for any switchable area, and decide whether the light preset turns it off.
 
@@ -122,6 +126,7 @@ People change their password on `/profile`; `/set-password` is for invites.
 
 - Scratch Postgres 16 for schema tests; a small mock Supabase server plus Playwright for browser checks (phone 390px and
   desktop 1280px; check no sideways scroll and no console errors). Chromium is pre-installed; use `require('playwright')`.
+- The mock's `home_summary` does not apply the SQL role gates (a Nurse still sees the Bills tile in it); check role gating on the real function or a scratch Postgres (stub `auth`, `storage`, grants to `authenticated`, then `set role authenticated` + `request.jwt.claim.sub`). `initdb` must run as the `postgres` user in `/tmp/pgs`.
 - Tests tick the consent box (`#qvConsent`) and enter BP on the quick-visit form. Dispensing is the **Pharmacist** duty, so run
   pharmacy tests as a Pharmacist.
 - `check.yml` runs `tsc` and `build` on PRs and `main` (Node 22).

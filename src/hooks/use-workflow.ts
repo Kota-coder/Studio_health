@@ -5,6 +5,8 @@ import { useBranding } from '@/components/branding-provider';
 import { mayOpenPage, type PageKey } from '@/config/permissions';
 import { isResponsible, type Duty } from '@/config/responsibilities';
 import { useStaff } from '@/context/AuthContext';
+import { isAssignedTo } from '@/lib/assignment';
+import type { Patient } from '@/types/patient';
 import { useFeatures } from '@/hooks/use-features';
 import type { BillType } from '@/types/billing';
 
@@ -15,7 +17,7 @@ import type { BillType } from '@/types/billing';
 // and bill medicines directly, as before. The database enforces the same (responsible()).
 export function useWorkflow() {
   const { isOn } = useFeatures();
-  const { role } = useStaff();
+  const { role, id: staffId } = useStaff();
   const { profile } = useBranding();
   const config = profile.responsibilities;
   const pageAccess = profile.pageAccess;
@@ -31,6 +33,10 @@ export function useWorkflow() {
       can,
       canOpenPage: (page: PageKey) => mayOpenPage(page, role, pageAccess),
       canSeeBills: billingOn && seesBills,
+      // A doctor or nurse also sees the bills (read only) of the patients on her or his care team, and nothing else financial.
+      canSeeBillsOf: (patient: Pick<Patient, 'attendingDoctorId' | 'attendingNurseId' | 'assignedStaffIds'>) =>
+        billingOn && (seesBills || ((role === 'Nurse' || role === 'Doctor') && isAssignedTo(patient, staffId))),
+      mayLoadPatientBills: billingOn && (seesBills || role === 'Nurse' || role === 'Doctor'),
       labOn,
       pharmacyOn,
       canRequest: can('requestTests'),
@@ -40,5 +46,5 @@ export function useWorkflow() {
       // Taking payment for a bill of this type.
       canCollect: (billType: BillType | string) => billingOn && (billType === 'Pharmacy' && pharmacyOn ? can('collectPharmacy') : can('collectPayments')),
     };
-  }, [isOn, role, config, pageAccess]);
+  }, [isOn, role, staffId, config, pageAccess]);
 }

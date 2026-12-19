@@ -27,7 +27,7 @@ function summary(bills: Bill[]) {
 }
 
 // The patient's bills, with links to create, edit and print them.
-export function PatientBillsCard({ patientId, bills }: { patientId: number; bills: Bill[] }) {
+export function PatientBillsCard({ patientId, bills, readOnly = false }: { patientId: number; bills: Bill[]; readOnly?: boolean }) {
   const t = useT();
   const { date } = useFormat();
 
@@ -35,9 +35,11 @@ export function PatientBillsCard({ patientId, bills }: { patientId: number; bill
     <Card className="shadow-lg">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center"><CreditCard className="mr-2 h-5 w-5 text-primary" />{t('Patient Bills')}</CardTitle>
-        <Button variant="outline" size="sm" asChild>
-          <Link href={`/billing/form?patientId=${patientDisplayId(patientId)}`}><PlusCircle className="mr-2 h-4 w-4" /> {t('Create New Bill')}</Link>
-        </Button>
+        {!readOnly && (
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/billing/form?patientId=${patientDisplayId(patientId)}`}><PlusCircle className="mr-2 h-4 w-4" /> {t('Create New Bill')}</Link>
+          </Button>
+        )}
       </CardHeader>
       <CardContent>
         {bills.length === 0 ? (
@@ -62,12 +64,16 @@ export function PatientBillsCard({ patientId, bills }: { patientId: number; bill
                           <p className="tabular-nums">{formatINR(bill.totalAmount)}</p>
                           <p className={cn('text-xs font-semibold', STATUS_COLOR[bill.paymentStatus ?? ''])}>{bill.paymentStatus ? t(bill.paymentStatus) : 'N/A'}</p>
                         </div>
-                        <Button variant="ghost" size="icon" asChild aria-label={`View or edit ${bill.id}`}>
-                          <Link href={`/billing/form?billId=${bill.id}`}><Eye className="h-4 w-4" /></Link>
-                        </Button>
-                        <Button variant="ghost" size="icon" asChild aria-label={`Print ${bill.id}`}>
-                          <Link href={`/billing/print?billId=${bill.id}`}><Printer className="h-4 w-4" /></Link>
-                        </Button>
+                        {!readOnly && (
+                          <>
+                            <Button variant="ghost" size="icon" asChild aria-label={`View or edit ${bill.id}`}>
+                              <Link href={`/billing/form?billId=${bill.id}`}><Eye className="h-4 w-4" /></Link>
+                            </Button>
+                            <Button variant="ghost" size="icon" asChild aria-label={`Print ${bill.id}`}>
+                              <Link href={`/billing/print?billId=${bill.id}`}><Printer className="h-4 w-4" /></Link>
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </li>
                   ))}

@@ -19,36 +19,40 @@ export const PAGE_ROLES = {
   // People seen per day and how each camp location is doing.
   visitInsights: ["Super Admin", "Admin", "Doctor", "Accounts"],
   // Claims to insurers and schemes such as Aarogyasri: sent, followed up and settled by the billing staff.
-  insuranceClaims: ["Super Admin", "Admin", "Receptionist", "Accounts"],
+  insuranceClaims: ["Super Admin", "Receptionist", "Accounts"],
   // The pharmacy's queue of medicines ordered on patient pages (home_summary() likewise).
-  pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
+  pharmacyOrders: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
   // Pharmacists take payment for pharmacy bills; whoever else the hospital makes responsible
   // for taking payments can open it too (src/config/responsibilities.ts).
-  billing: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Pharmacist"],
+  // Money is for the Super Admin and Accounts; the Receptionist takes payments. Pharmacists see pharmacy
+  // bills and lab technicians lab bills (through their duties), and doctors and nurses the bills of their own
+  // patients, read only (the database decides per bill: can_see_bill(), bills_select).
+  billing: ["Super Admin", "Receptionist", "Accounts"],
   // Discounts over the limits wait here for the Super Admin.
   approvals: ["Super Admin"],
-  payments: ["Super Admin", "Admin", "Doctor", "Accounts"],
-  financialDashboard: ["Super Admin", "Admin", "Doctor", "Accounts"],
+  payments: ["Super Admin", "Accounts"],
+  financialDashboard: ["Super Admin", "Accounts"],
   patientCare: ["Super Admin", "Admin", "Doctor", "Nurse"],
-  medications: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
-  materials: ["Super Admin", "Admin", "Doctor", "Nurse"],
+  medications: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
+  materials: ["Super Admin", "Admin", "Doctor"],
   // Also who may record stock entries (the database enforces the same).
-  inventory: ["Super Admin", "Admin", "Doctor", "Nurse", "Accounts", "Pharmacist"],
-  vendors: ["Super Admin", "Admin", "Doctor", "Nurse", "Pharmacist"],
+  inventory: ["Super Admin", "Admin", "Doctor", "Accounts", "Pharmacist"],
+  vendors: ["Super Admin", "Admin", "Doctor", "Pharmacist"],
   // Supplier invoices with their batches (the database enforces the same).
-  vendorBills: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
+  vendorBills: ["Super Admin", "Accounts", "Pharmacist"],
   // Stock given back by patients (with the refund) and sent back to vendors (with the credit).
-  returns: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
+  returns: ["Super Admin", "Accounts", "Pharmacist"],
   // What was dispensed from which batch, and stock by batch. The bills in it follow the
   // billing rules in the database; this decides who sees the page.
-  pharmacyReport: ["Super Admin", "Admin", "Accounts", "Pharmacist"],
+  pharmacyReport: ["Super Admin", "Accounts", "Pharmacist"],
   staff: ["Super Admin", "Admin", "Doctor"],
   departments: ["Super Admin", "Admin"],
   paymentMethods: ["Super Admin"],
   hospitalProfile: ["Super Admin"],
   duty: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist", "Accounts", "Lab Technician", "Pharmacist"],
-  medicalTests: ["Super Admin", "Admin", "Doctor", "Nurse"],
-  referringDoctors: ["Super Admin", "Admin", "Doctor", "Nurse", "Receptionist"],
+  // The price list of tests: nurses request tests from the patient page without it.
+  medicalTests: ["Super Admin", "Admin", "Doctor"],
+  referringDoctors: ["Super Admin", "Admin", "Doctor", "Receptionist"],
   admin: ["Super Admin"],
 } satisfies Record<string, StaffRole[]>;
 
@@ -68,7 +72,9 @@ export const DUTY_MANAGER_ROLES: StaffRole[] = ["Super Admin", "Admin"];
 // Who can see everyone's attendance (Accounts for salaries); others see their own.
 export const ATTENDANCE_VIEW_ROLES: StaffRole[] = ["Super Admin", "Admin", "Accounts"];
 // Who may set and settle doctor and referral fees (the database enforces the same).
-export const FEE_ROLES: StaffRole[] = ["Super Admin", "Admin", "Accounts"];
+export const FEE_ROLES: StaffRole[] = ["Super Admin", "Accounts"];
+// Who may see and set salaries (the database enforces the same: staff_salaries()).
+export const SALARY_ROLES: StaffRole[] = ["Super Admin", "Accounts"];
 // Who may delete a mistaken manual stock entry (the database enforces the same).
 export const STOCK_CORRECTION_ROLES: StaffRole[] = ["Super Admin", "Admin"];
 
